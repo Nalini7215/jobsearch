@@ -5,35 +5,60 @@ The model never writes a free-form CV. It returns a PLAN over your own material:
   * which of your existing bullets to keep, and in what order        (by index)
   * how to order your skills                                          (names must be in your profile)
   * a retargeted summary                                              (validated)
-  * a few optional rewordings of single bullets                       (validated)
-  * the job's key terms, so we can measure keyword visibility before/after
+  * a few rewordings of single experience or project bullets          (validated)
+  * the job's key terms, each typed technical / soft / domain and must / nice
 
 Everything is then CHECKED IN CODE against your profile text. Anything that cannot be verified is thrown away
 and the original wording is kept, so the result can only re-order, trim and re-phrase what is already true.
-A change log (what moved, what was reworded, which keywords you are still missing) is produced for review.
+
+After the plan is applied, a deterministic BALANCING pass makes sure every job keyword you can evidence is
+actually visible where a recruiter looks for it:
+  * a keyword you evidence only in a bullet or project that the plan left out brings that bullet/project back
+    (swapping out a kept bullet that shows no job keyword when the page is full),
+  * a technical or domain keyword you evidence goes into the Skills section too (it is never added there unless
+    an individual line of your profile shows it),
+  * soft skills are never put in the Skills list; they must be SHOWN in an experience or project bullet, and a
+    rewording may only introduce a soft skill into a role or project that evidences it (in its own bullets or in
+    the `soft_skills` list you declare for that role/project in candidate_profile.json).
+
+Finally the CV is scored against the job's keywords: where each keyword appears (summary / experience / projects /
+skills), a JD match % before and after tailoring, and the best score your evidence allows.
 
 Rules enforced:
   - every role, company, date and degree is copied from your profile untouched (no role is ever dropped; each keeps >= 1 bullet)
   - a reworded bullet / the summary may only contain numbers that appear in your profile text, and only
     technology-like names (LangGraph, PyTorch, GPT-4, C++, AWS...) that appear in your profile text
-  - a skill is shown only if your profile mentions it
+  - a keyword counts as evidenced only if ONE line of your profile shows it (not words scattered across the profile)
+  - a skill is shown only if your profile shows it
 """
 
 import copy
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import fit_scorer
 from .resume_audit import _mentions
 
-PROMPT_VERSION = "t1"
+PROMPT_VERSION = "t2"
 MAX_BULLETS_TOTAL = 14
 MAX_SKILLS = 24
 MAX_PROJECTS = 4
+MAX_REWRITES = 6
 MAX_JD_CHARS = 6000
 _PLACEHOLDER_LINKS = ("janedoe", "example.com", "yourname", "your-name", "username")
+
+KINDS = ("technical", "soft", "domain")
+IMPORTANCE_WEIGHT = {"must": 3, "nice": 1}
+# credit a keyword earns by where it is visible: shown in a bullet beats merely listed
+STATUS_VALUE = {"Demonstrated": 1.0, "Listed only": 0.6, "Not shown": 0.0, "Gap": 0.0}
+SECTIONS = ("summary", "experience", "projects", "skills")
+_SOFT_HINTS = ("communicat", "stakeholder", "leadership", "lead ", "teamwork", "team work", "collaborat", "mentor",
+               "ownership", "problem solving", "problem-solving", "presentation", "present ", "negotiat", "adaptab",
+               "attention to detail", "time management", "written", "verbal", "interpersonal", "influenc", "initiative",
+               "curiosity", "self-motivat", "organis", "organiz", "prioritis", "prioritiz", "critical thinking",
+               "decision making", "decision-making", "customer focus", "client facing", "client-facing")
 
 
 class TailorUnavailable(RuntimeError):
@@ -45,8 +70,10 @@ class TailoredCV:
     cv: Dict[str, Any]
     changes: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
-    keywords: List[Dict[str, Any]] = field(default_factory=list)   # {term, evidenced, before, after}
+    keywords: List[Dict[str, Any]] = field(default_factory=list)   # {term, kind, importance, evidenced, before, after, sections, status}
     tailored: bool = True
+    scores: Dict[str, Any] = field(default_factory=dict)          # {before, after, ceiling, balance...}
+    suggestions: List[str] = field(default_factory=list)           # things only YOU can fix (wording, real gaps)
 
 
 # ─── master CV from the profile ───────────────────────────────────────────────
@@ -55,8 +82,17 @@ def _split_timeline(text: str):
     return (parts[0].strip(), parts[1].strip() if len(parts) > 1 else "Present")
 
 
+def _str_list(v: Any) -> List[str]:
+    if isinstance(v, str):
+        return [s.strip() for s in v.split(",") if s.strip()]
+    return [str(x).strip() for x in (v or []) if str(x).strip()]
+
+
 def master_cv_from_profile(candidate: dict) -> Dict[str, Any]:
-    """The un-tailored CV: exactly the profile's content in CV shape (this is what tailoring starts from)."""
+    """The un-tailored CV: exactly the profile's content in CV shape (this is what tailoring starts from).
+
+    `soft_skills` on a role or project is carried along as EVIDENCE only; it is never printed on the CV.
+    """
     links = [str(candidate[k]) for k in ("linkedin", "github", "portfolio")
              if candidate.get(k) and not any(p in str(candidate[k]).lower() for p in _PLACEHOLDER_LINKS)]
     phone = str(candidate.get("phone") or "")
@@ -79,7 +115,8 @@ def master_cv_from_profile(candidate: dict) -> Dict[str, Any]:
         experience.append({"company": e.get("company", ""), "role": e.get("role") or e.get("title", ""),
                            "start_date": start, "end_date": end,
                            "technologies": ", ".join(map(str, e.get("technologies") or [])),
-                           "description": [str(b) for b in fit_scorer._bullets(e)]})
+                           "description": [str(b) for b in fit_scorer._bullets(e)],
+                           "soft_skills": _str_list(e.get("soft_skills"))})
     education = []
     for e in candidate.get("education") or []:
         if isinstance(e, dict):
@@ -91,7 +128,8 @@ def master_cv_from_profile(candidate: dict) -> Dict[str, Any]:
         if isinstance(p, dict):
             desc = p.get("description")
             projects.append({"title": p.get("title", ""), "technologies": [str(t) for t in p.get("technologies") or []],
-                             "description": [str(d) for d in desc] if isinstance(desc, list) else ([str(desc)] if desc else [])})
+                             "description": [str(d) for d in desc] if isinstance(desc, list) else ([str(desc)] if desc else []),
+                             "soft_skills": _str_list(p.get("soft_skills"))})
     return {
         "name": candidate.get("name", ""), "email": candidate.get("email", ""),
         "phone": "" if phone.strip().lower() in ("", "not provided") else phone, "links": links,
@@ -102,7 +140,7 @@ def master_cv_from_profile(candidate: dict) -> Dict[str, Any]:
 
 
 def cv_text(cv: Dict[str, Any]) -> str:
-    """Everything an ATS parser would read from the CV."""
+    """Everything an ATS parser would read from the CV (declared soft_skills are evidence only, not printed)."""
     parts = [cv.get("summary", ""), " ".join(cv.get("skills") or [])]
     for e in cv.get("experience", []):
         parts += [e.get("company", ""), e.get("role", ""), e.get("technologies", "")] + list(e.get("description", []))
@@ -111,6 +149,30 @@ def cv_text(cv: Dict[str, Any]) -> str:
     for e in cv.get("education", []):
         parts += [e.get("institution", ""), e.get("degree", "")]
     return "\n".join(str(x) for x in parts if x)
+
+
+def evidence_units(cv: Dict[str, Any]) -> List[str]:
+    """Each separate line of evidence in the profile. A keyword is evidenced only if ONE of these shows it."""
+    units = [cv.get("summary", "")] + list(cv.get("skills") or [])
+    for e in cv.get("experience", []):
+        units += [e.get("role", "")] + [t.strip() for t in str(e.get("technologies", "")).split(",")]
+        units += list(e.get("description", [])) + list(e.get("soft_skills", []) or [])
+    for p in cv.get("projects", []):
+        units += [p.get("title", "")] + list(p.get("technologies", [])) + list(p.get("description", [])) + list(p.get("soft_skills", []) or [])
+    for e in cv.get("education", []):
+        units += [e.get("degree", "")]
+    return [str(u) for u in units if str(u).strip()]
+
+
+def evidence_text(cv: Dict[str, Any]) -> str:
+    """The words the profile may be re-phrased with: visible CV text plus declared soft skills."""
+    soft = [s for e in cv.get("experience", []) for s in e.get("soft_skills", []) or []]
+    soft += [s for p in cv.get("projects", []) for s in p.get("soft_skills", []) or []]
+    return cv_text(cv) + ("\n" + "\n".join(soft) if soft else "")
+
+
+def _evidenced(units: List[str], term: str) -> bool:
+    return any(_mentions(u.lower(), term) for u in units)
 
 
 # ─── verification helpers ─────────────────────────────────────────────────────
@@ -183,6 +245,36 @@ def _problems_with_prose(new_text: str, allowed_text: str, unevidenced_keywords:
     return probs
 
 
+def _soft_skill_problems(new_text: str, original: str, own_text: str, soft_terms: List[str]) -> List[str]:
+    """A rewording may only bring in a soft skill that THIS role / project evidences (its bullets or declared soft_skills)."""
+    low, orig_low, own_low = new_text.lower(), original.lower(), own_text.lower()
+    return [f"adds the soft skill '{t}' which this role/project does not show" for t in soft_terms
+            if _mentions(low, t) and not _mentions(orig_low, t) and not _mentions(own_low, t)]
+
+
+# ─── keywords from the plan ───────────────────────────────────────────────────
+def guess_kind(term: str) -> str:
+    low = f" {term.lower()} "
+    return "soft" if any(h in low for h in _SOFT_HINTS) else "technical"
+
+
+def parse_keywords(raw: Any) -> List[Dict[str, str]]:
+    """Plan keywords as [{term, kind, importance}]. Accepts plain strings (older plans) or objects."""
+    out: Dict[str, Dict[str, str]] = {}
+    for k in raw or []:
+        if isinstance(k, dict):
+            term = str(k.get("term") or "").strip()
+            kind = str(k.get("kind") or "").strip().lower()
+            imp = str(k.get("importance") or "").strip().lower()
+        else:
+            term, kind, imp = str(k or "").strip(), "", ""
+        if not term or term.lower() in out:
+            continue
+        out[term.lower()] = {"term": term, "kind": kind if kind in KINDS else guess_kind(term),
+                             "importance": imp if imp in IMPORTANCE_WEIGHT else "must"}
+    return list(out.values())[:20]
+
+
 # ─── the plan ─────────────────────────────────────────────────────────────────
 def _schema():
     from pydantic import BaseModel
@@ -192,9 +284,15 @@ def _schema():
         keep: List[int]
 
     class Rewrite(BaseModel):
-        exp_index: int
+        section: str          # "experience" | "project"
+        exp_index: int        # role index, or project index when section == "project"
         bullet_index: int
         new_text: str
+
+    class Keyword(BaseModel):
+        term: str
+        kind: str             # technical | soft | domain
+        importance: str       # must | nice
 
     class TailorPlan(BaseModel):
         summary: str
@@ -202,7 +300,7 @@ def _schema():
         rewrites: List[Rewrite]
         project_order: List[int]
         skills: List[str]
-        keywords: List[str]
+        keywords: List[Keyword]
 
     return TailorPlan
 
@@ -216,31 +314,45 @@ def _numbered(cv: Dict[str, Any]) -> str:
     for i, e in enumerate(cv["experience"]):
         out.append(f"[exp {i}] {e['role']} at {e['company']} ({e['start_date']} - {e['end_date']})")
         out += [f"    ({j}) {b}" for j, b in enumerate(e["description"])]
+        if e.get("soft_skills"):
+            out.append("    soft skills this role shows: " + ", ".join(e["soft_skills"]))
     out.append("PROJECTS:")
     for i, p in enumerate(cv["projects"]):
-        out.append(f"[proj {i}] {p['title']}: " + " ".join(p["description"]))
+        tech = f" [{', '.join(p.get('technologies') or [])}]" if p.get("technologies") else ""
+        out.append(f"[proj {i}] {p['title']}{tech}")
+        out += [f"    ({j}) {d}" for j, d in enumerate(p["description"])]
+        if p.get("soft_skills"):
+            out.append("    soft skills this project shows: " + ", ".join(p["soft_skills"]))
     out.append("SKILLS: " + ", ".join(cv["skills"]))
     return "\n".join(out)
 
 
 def _build_prompt(master: Dict[str, Any], jd_text: str, title: str, company: str, level: Optional[str], feedback: str = "") -> str:
     seeking = f"The candidate is applying for a {level}-level role. " if level and level != "any" else ""
-    return f"""You tailor a CV to ONE job by choosing and ordering the candidate's EXISTING material. {seeking}
+    return f"""You tailor a CV to ONE job by choosing, ordering and lightly re-phrasing the candidate's EXISTING material. {seeking}
 You may NOT add experience, skills, tools, employers, numbers or claims that are not already in the CV below.
+Aim for a BALANCED CV: the job's technical requirements should be visible in the experience bullets, the projects AND the
+skills list; the soft skills the job asks for should be SHOWN in experience/project bullets (never just listed).
 
 Return JSON:
-- summary: a 2-3 sentence professional summary (max 55 words) aimed at this job, built ONLY from facts in the CV.
-  Reuse the CV's own words. No first person, no numbers or tool names that are not in the CV, and NO filler such as
-  "highly motivated", "passionate", "proven", "dynamic", "leveraging", "fast-paced". Do not call the candidate a "student"
-  unless the CV says so. Do not mention job keywords the candidate has no evidence for.
+- keywords: the 10-15 most important requirements THIS JOB asks for (whether or not the candidate has them), each as
+  {{"term": short skill/tool/term as the job writes it, "kind": "technical" (tools, languages, methods) | "soft"
+  (communication, stakeholder management, leadership, collaboration...) | "domain" (industry/field knowledge such as
+  risk management, AI governance, financial services), "importance": "must" (required) | "nice" (preferred)}}.
+- summary: a 2-3 sentence professional summary (max 55 words) aimed at this job, built ONLY from facts in the CV. Lead
+  with the candidate's strongest evidence for the job's MUST-have technical requirements, and mention one soft skill
+  only if a role or project shows it. Reuse the CV's own words. No first person, no numbers or tool names that are not in
+  the CV, and NO filler such as "highly motivated", "passionate", "proven", "dynamic", "leveraging", "fast-paced". Do not
+  call the candidate a "student" unless the CV says so. Do not mention job keywords the candidate has no evidence for.
 - experience: for EVERY role (exp_index 0..N) the list `keep` of bullet indices to show, most relevant to the job first.
-  Keep at least 1 bullet per role. Drop bullets that are irrelevant to this job, keep the strongest evidence.
-- rewrites: optional, at most 3. Re-phrase ONE existing bullet (exp_index, bullet_index) only to put the job's relevant
-  terms first, and only when it stays exactly as true and specific. KEEP every number and tool name of the original, add
-  no new claim or soft-skill wording, and use only words already in the CV. When in doubt, do not rewrite.
+  Keep at least 1 bullet per role. Prefer bullets that show a must-have requirement; drop bullets irrelevant to this job.
+- rewrites: optional, at most {MAX_REWRITES}. Re-phrase ONE existing bullet so the job's relevant terms come first.
+  section "experience" uses (exp_index = role, bullet_index); section "project" uses (exp_index = project index,
+  bullet_index). The rewrite must stay exactly as true and specific: KEEP every number and tool name of the original, use
+  only words already in the CV, add no new claim. You MAY surface a soft skill (e.g. "stakeholder", "mentored") only in a
+  role or project listed as showing it. When in doubt, do not rewrite.
 - project_order: indices of the projects most relevant to this job, best first (max {MAX_PROJECTS}); omit irrelevant ones.
 - skills: the CV's skills reordered so the ones this job asks for come first. Use only skills from the SKILLS list.
-- keywords: the 10-15 most important skills/tools/terms THIS JOB asks for (whether or not the candidate has them).
 
 JOB: {title} at {company}
 JOB DESCRIPTION:
@@ -287,14 +399,20 @@ def tailor_cv(master: Dict[str, Any], jd_text: str, title: str = "", company: st
 
 def _apply_plan(master: Dict[str, Any], plan: Dict[str, Any]):
     """Verify `plan` against the profile and build the tailored CV. Returns (TailoredCV, list of problems found)."""
-    base_text = cv_text(master)
+    base_text = evidence_text(master)
+    units = evidence_units(master)
     cv = copy.deepcopy(master)
     changes: List[str] = []
     warnings: List[str] = []
 
+    kw_items = parse_keywords(plan.get("keywords"))
+    for k in kw_items:
+        k["evidenced"] = _evidenced(units, k["term"])
+    unevidenced = [k["term"] for k in kw_items if not k["evidenced"]]
+    soft_terms = [k["term"] for k in kw_items if k["kind"] == "soft" and k["evidenced"]]
+
     # ── summary ──
     problems: List[str] = []                      # fed back to the model once, so it can fix them
-    unevidenced = [t for t in (str(k).strip() for k in plan.get("keywords") or []) if t and not _mentions(base_text.lower(), t)]
     new_sum = str(plan.get("summary") or "").strip()
     words = len(new_sum.split())
     sum_probs = _problems_with_prose(new_sum, base_text, unevidenced) if new_sum else []
@@ -311,41 +429,49 @@ def _apply_plan(master: Dict[str, Any], plan: Dict[str, Any]):
         cv["summary"] = new_sum
         changes.append(f"SUMMARY rewritten for this job.\n    before: {master['summary']}\n    after:  {new_sum}")
 
+    # ── collect rewrites (experience + project bullets), capped ──
+    rewrites: Dict[Tuple[str, int, int], str] = {}
+    for r in plan.get("rewrites") or []:
+        if isinstance(r, dict) and isinstance(r.get("exp_index"), int) and isinstance(r.get("bullet_index"), int):
+            sec = "project" if str(r.get("section") or "").lower().startswith("proj") else "experience"
+            if len(rewrites) < MAX_REWRITES:
+                rewrites[(sec, r["exp_index"], r["bullet_index"])] = str(r.get("new_text") or "").strip()
+
+    def _verified_rewrite(sec: str, idx: int, j: int, text: str, own_text: str, label: str) -> str:
+        rw = rewrites.get((sec, idx, j))
+        if not rw or rw == text:
+            return text
+        rw_probs = _problems_with_prose(rw, text + "\n" + base_text, unevidenced, original=text)
+        rw_probs += _soft_skill_problems(rw, text, own_text, soft_terms)
+        if len(rw.split()) > int(len(text.split()) * 1.3) + 12:
+            rw_probs.append("too long")
+        if rw_probs:
+            warnings.append(f"Reworded bullet rejected ({label}): {'; '.join(rw_probs[:3])}; kept the original.")
+            what = "bullet" if sec == "experience" else "project bullet"
+            problems.append(f"rewrite of {what} {j} in {'role' if sec == 'experience' else 'project'} {idx}: " + "; ".join(rw_probs[:3]))
+            return text
+        changes.append(f"REWORDED ({label}).\n    before: {text}\n    after:  {rw}")
+        return rw
+
     # ── bullets: select + order by index, then verified rewrites ──
     total_cap = MAX_BULLETS_TOTAL
     plans = {p.get("exp_index"): p.get("keep") for p in plan.get("experience") or [] if isinstance(p, dict)}
-    rewrites = {}
-    for r in plan.get("rewrites") or []:
-        if isinstance(r, dict) and isinstance(r.get("exp_index"), int) and isinstance(r.get("bullet_index"), int):
-            rewrites[(r["exp_index"], r["bullet_index"])] = str(r.get("new_text") or "").strip()
+    kept_idx: List[List[int]] = []
     used = 0
     for i, exp in enumerate(cv["experience"]):
         orig = master["experience"][i]["description"]
         keep = [j for j in (plans.get(i) or []) if isinstance(j, int) and 0 <= j < len(orig)]
         keep = list(dict.fromkeys(keep)) or list(range(min(len(orig), 2)))      # never leave a role empty
         if not orig:
+            kept_idx.append([])
             continue
         remaining_roles = len(cv["experience"]) - i - 1
         room = max(1, total_cap - used - remaining_roles)
         keep = keep[:room]
-        new_bullets = []
-        for j in keep:
-            text = orig[j]
-            rw = rewrites.get((i, j))
-            if rw and rw != text:
-                # may only use the profile's own wording, keep every number of the original, add no unsupported keyword
-                rw_probs = _problems_with_prose(rw, text + "\n" + base_text, unevidenced, original=text)
-                if len(rw.split()) > int(len(text.split()) * 1.3) + 12:
-                    rw_probs.append("too long")
-                if rw_probs:
-                    warnings.append(f"Reworded bullet rejected ({exp['company']}): {'; '.join(rw_probs[:3])}; kept the original.")
-                    problems.append(f"rewrite of bullet {j} in role {i}: " + "; ".join(rw_probs[:3]))
-                else:
-                    changes.append(f"REWORDED ({exp['role']} at {exp['company']}).\n    before: {text}\n    after:  {rw}")
-                    text = rw
-            new_bullets.append(text)
-        used += len(new_bullets)
-        exp["description"] = new_bullets
+        own = "\n".join(orig + master["experience"][i].get("soft_skills", []))
+        exp["description"] = [_verified_rewrite("experience", i, j, orig[j], own, f"{exp['role']} at {exp['company']}") for j in keep]
+        kept_idx.append(list(keep))
+        used += len(keep)
         dropped = len(orig) - len(keep)
         reordered = keep != sorted(keep)
         if dropped or reordered:
@@ -353,22 +479,27 @@ def _apply_plan(master: Dict[str, Any], plan: Dict[str, Any]):
                            + (", reordered by relevance" if reordered else "")
                            + (f"; left out: " + " | ".join(orig[j][:70] + "…" for j in range(len(orig)) if j not in keep) if dropped else ""))
 
-    # ── projects ──
+    # ── projects (order + verified rewrites) ──
     order = [j for j in plan.get("project_order") or [] if isinstance(j, int) and 0 <= j < len(master["projects"])]
     order = list(dict.fromkeys(order))[:MAX_PROJECTS] or list(range(min(len(master["projects"]), MAX_PROJECTS)))
-    cv["projects"] = [master["projects"][j] for j in order]
+    cv["projects"] = []
+    for pi in order:
+        p = copy.deepcopy(master["projects"][pi])
+        own = "\n".join(p["description"] + p.get("soft_skills", []))
+        p["description"] = [_verified_rewrite("project", pi, j, d, own, f"project {p['title']}") for j, d in enumerate(p["description"])]
+        p["_index"] = pi
+        cv["projects"].append(p)
     if order != list(range(len(master["projects"]))):
         left = [p["title"] for k, p in enumerate(master["projects"]) if k not in order]
         changes.append("PROJECTS reordered by relevance" + (f"; left out: {', '.join(left)}" if left else "") + ".")
 
-    # ── skills: reorder what you have; show only skills your profile mentions ──
-    profile_low = base_text.lower()
+    # ── skills: reorder what you have; show only skills your profile shows ──
     have = {s.lower(): s for s in master["skills"]}
     ordered: List[str] = []
     for s in plan.get("skills") or []:
         s = str(s).strip()
         canon = have.get(s.lower())
-        if canon is None and s and _mentions(profile_low, s):
+        if canon is None and s and _evidenced(units, s):
             canon = s                                                    # evidenced elsewhere in the profile
         elif canon is None and s:
             warnings.append(f"Skill '{s}' suggested by the model is not in your profile; not added.")
@@ -381,35 +512,251 @@ def _apply_plan(master: Dict[str, Any], plan: Dict[str, Any]):
     if cv["skills"][: len(master["skills"])] != master["skills"][: len(cv["skills"])]:
         changes.append("SKILLS reordered so the job's key skills come first: " + ", ".join(cv["skills"][:8]) + ", …")
 
-    # ── keyword visibility before / after (evidence is decided by code, not the model) ──
-    before_text, after_text = base_text.lower(), cv_text(cv).lower()
+    # ── balance: make every evidenced keyword visible where it belongs ──
+    suggestions = _rebalance(master, cv, kept_idx, kw_items, changes)
+    for p in cv["projects"]:
+        p.pop("_index", None)
+
+    # ── coverage + scores (evidence is decided by code, not the model) ──
+    before = coverage(master, kw_items)
+    after = coverage(cv, kw_items)
     kws = []
-    for term in dict.fromkeys(str(k).strip() for k in plan.get("keywords") or [] if str(k).strip()):
-        kws.append({"term": term, "evidenced": _mentions(profile_low, term),
-                    "before": _mentions(before_text, term), "after": _mentions(after_text, term)})
-    return TailoredCV(cv=cv, changes=changes, warnings=warnings, keywords=kws[:20], tailored=True), problems
+    for k, b, a in zip(kw_items, before, after):
+        kws.append({**k, "before": b["visible"], "after": a["visible"], "sections": a["sections"],
+                    "status": a["status"], "status_before": b["status"]})
+    scores = score_coverage(kws)
+    for k in kws:
+        if k["kind"] == "soft" and k["evidenced"] and k["status"] != "Demonstrated":
+            where = _declared_in(master, k["term"])
+            suggestions.append(f"'{k['term']}' is evidenced ({where or 'in your profile'}) but no bullet on this CV shows it. "
+                               "If it is true, reword one of that role's bullets in cv.json to show it in action.")
+    return TailoredCV(cv=cv, changes=changes, warnings=warnings, keywords=kws, tailored=True,
+                      scores=scores, suggestions=list(dict.fromkeys(suggestions))), problems
+
+
+# ─── balancing ────────────────────────────────────────────────────────────────
+def _project_text(p: Dict[str, Any]) -> str:
+    return "\n".join([p.get("title", ""), " ".join(p.get("technologies") or [])] + list(p.get("description") or []))
+
+
+def _demonstrated(cv: Dict[str, Any], term: str) -> bool:
+    if any(_mentions(b.lower(), term) for e in cv["experience"] for b in e["description"]):
+        return True
+    if any(_mentions(t.strip().lower(), term) for e in cv["experience"] for t in str(e.get("technologies", "")).split(",")):
+        return True
+    return any(_mentions(_project_text(p).lower(), term) for p in cv["projects"])
+
+
+def _value(text: str, terms: List[str]) -> int:
+    low = text.lower()
+    return sum(1 for t in terms if _mentions(low, t))
+
+
+def _declared_in(master: Dict[str, Any], term: str) -> str:
+    for e in master["experience"]:
+        if any(_mentions(s.lower(), term) for s in e.get("soft_skills", []) or []):
+            return f"declared for {e['role']} at {e['company']}"
+    for p in master["projects"]:
+        if any(_mentions(s.lower(), term) for s in p.get("soft_skills", []) or []):
+            return f"declared for project {p['title']}"
+    return ""
+
+
+def _rebalance(master: Dict[str, Any], cv: Dict[str, Any], kept_idx: List[List[int]], kws: List[Dict[str, Any]],
+               changes: List[str]) -> List[str]:
+    """Bring back left-out evidence for evidenced keywords; put evidenced technical/domain keywords in Skills."""
+    suggestions: List[str] = []
+    evid = sorted([k for k in kws if k["evidenced"]], key=lambda k: (k["importance"] != "must", k["kind"] == "soft"))
+    terms = [k["term"] for k in evid]
+
+    def _swap_out_candidate(role: int) -> Optional[int]:
+        """Position of a kept bullet in `role` that shows no job keyword (never the role's only bullet)."""
+        bullets = cv["experience"][role]["description"]
+        if len(bullets) < 2:
+            return None
+        for pos in range(len(bullets) - 1, -1, -1):
+            if _value(bullets[pos], terms) == 0:
+                return pos
+        return None
+
+    for k in evid:
+        term = k["term"]
+        if _demonstrated(cv, term):
+            continue
+        # 1. a left-out experience bullet that shows it
+        hit = next(((i, j) for i, e in enumerate(master["experience"]) for j, b in enumerate(e["description"])
+                    if j not in kept_idx[i] and _mentions(b.lower(), term)), None)
+        if hit:
+            i, j = hit
+            text = master["experience"][i]["description"][j]
+            role = cv["experience"][i]
+            if sum(len(x) for x in kept_idx) < MAX_BULLETS_TOTAL:
+                role["description"].append(text)
+                kept_idx[i].append(j)
+                changes.append(f"BALANCE: brought back a bullet in {role['role']} at {role['company']} to show '{term}': {text[:80]}")
+                continue
+            for r in [i] + [x for x in range(len(cv["experience"])) if x != i]:
+                pos = _swap_out_candidate(r)
+                if pos is None:
+                    continue
+                out_text = cv["experience"][r]["description"].pop(pos)
+                kept_idx[r].pop(pos)
+                role["description"].append(text)
+                kept_idx[i].append(j)
+                changes.append(f"BALANCE: swapped in a bullet in {role['role']} at {role['company']} to show '{term}' "
+                               f"(took out: {out_text[:60]}…)")
+                break
+            else:
+                suggestions.append(f"'{term}' is only shown in a bullet that did not fit on one page: {text[:80]}…")
+            if _demonstrated(cv, term):
+                continue
+        # 2. a left-out project that shows it
+        shown = {p.get("_index") for p in cv["projects"]}
+        pj = next((n for n, p in enumerate(master["projects"]) if n not in shown and _mentions(_project_text(p).lower(), term)), None)
+        if pj is not None:
+            proj = dict(copy.deepcopy(master["projects"][pj]), _index=pj)
+            if len(cv["projects"]) < MAX_PROJECTS:
+                cv["projects"].append(proj)
+                changes.append(f"BALANCE: added project '{proj['title']}' to show '{term}'.")
+                continue
+            for pos in range(len(cv["projects"]) - 1, -1, -1):
+                if _value(_project_text(cv["projects"][pos]), terms) == 0:
+                    out = cv["projects"].pop(pos)
+                    cv["projects"].append(proj)
+                    changes.append(f"BALANCE: swapped project '{out['title']}' for '{proj['title']}' to show '{term}'.")
+                    break
+
+    # 3. technical / domain keywords you evidence also belong in the Skills section (soft skills never do)
+    skills_low = lambda: " | ".join(cv["skills"]).lower()   # noqa: E731
+    jd_terms = [k["term"] for k in evid]
+    for k in evid:
+        if k["kind"] == "soft" or _mentions(skills_low(), k["term"]):
+            continue
+        canon = next((s for s in master["skills"] if _mentions(s.lower(), k["term"])), k["term"])
+        if canon in cv["skills"]:
+            continue
+        insert_at = sum(1 for s in cv["skills"] if any(_mentions(s.lower(), t) for t in jd_terms))
+        cv["skills"].insert(insert_at, canon)
+        while len(cv["skills"]) > MAX_SKILLS:
+            drop = next((n for n in range(len(cv["skills"]) - 1, -1, -1)
+                         if not any(_mentions(cv["skills"][n].lower(), t) for t in jd_terms)), None)
+            cv["skills"].pop(drop if drop is not None else len(cv["skills"]) - 1)
+        changes.append(f"BALANCE: added '{canon}' to SKILLS (your profile shows it; the job asks for it).")
+    # job-relevant skills first (stable: keeps the plan's order within each group)
+    is_jd = [any(_mentions(s.lower(), t) for t in jd_terms if guess_kind(t) != "soft") for s in cv["skills"]]
+    front = [s for s, j in zip(cv["skills"], is_jd) if j]
+    reordered = front + [s for s, j in zip(cv["skills"], is_jd) if not j]
+    if reordered != cv["skills"]:
+        cv["skills"] = reordered
+        changes.append("BALANCE: moved the job's skills to the front of SKILLS: " + ", ".join(front))
+    return suggestions
+
+
+# ─── coverage + scoring ───────────────────────────────────────────────────────
+def coverage(cv: Dict[str, Any], kws: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """For each keyword: which CV sections show it, and its status (Demonstrated / Listed only / Not shown / Gap)."""
+    summary = str(cv.get("summary") or "").lower()
+    skills = " | ".join(cv.get("skills") or []).lower()
+    out = []
+    for k in kws:
+        term = k["term"]
+        secs = {
+            "summary": _mentions(summary, term),
+            "experience": any(_mentions(b.lower(), term) for e in cv.get("experience", []) for b in e.get("description", []))
+                          or any(_mentions(t.strip().lower(), term) for e in cv.get("experience", []) for t in str(e.get("technologies", "")).split(",")),
+            "projects": any(_mentions(_project_text(p).lower(), term) for p in cv.get("projects", [])),
+            "skills": _mentions(skills, term),
+        }
+        if not k.get("evidenced"):
+            status = "Gap"
+        elif secs["experience"] or secs["projects"]:
+            status = "Demonstrated"
+        elif secs["skills"] or secs["summary"]:
+            status = "Listed only"
+        else:
+            status = "Not shown"
+        out.append({"term": term, "sections": [s for s in SECTIONS if secs[s]], "status": status,
+                    "visible": any(secs.values())})
+    return out
+
+
+def _match(kws: List[Dict[str, Any]], status_key: str) -> Optional[int]:
+    total = sum(IMPORTANCE_WEIGHT[k["importance"]] for k in kws)
+    if not total:
+        return None
+    got = sum(IMPORTANCE_WEIGHT[k["importance"]] * STATUS_VALUE[k[status_key]] for k in kws)
+    return round(100 * got / total)
+
+
+def score_coverage(kws: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """JD match before / after tailoring, the best your evidence allows, and the technical / soft balance."""
+    total = sum(IMPORTANCE_WEIGHT[k["importance"]] for k in kws)
+    ceiling = round(100 * sum(IMPORTANCE_WEIGHT[k["importance"]] for k in kws if k["evidenced"]) / total) if total else None
+    bal = {}
+    for kind in KINDS:
+        ks = [k for k in kws if k["kind"] == kind]
+        if ks:
+            bal[kind] = {"asked": len(ks), "evidenced": sum(1 for k in ks if k["evidenced"]),
+                         "demonstrated": sum(1 for k in ks if k["status"] == "Demonstrated")}
+    per_section = {s: sum(1 for k in kws if s in k.get("sections", [])) for s in SECTIONS}
+    return {"before": _match(kws, "status_before"), "after": _match(kws, "status"), "ceiling": ceiling,
+            "balance": bal, "per_section": per_section,
+            "must_gaps": [k["term"] for k in kws if k["importance"] == "must" and not k["evidenced"]]}
 
 
 def keyword_summary(result: TailoredCV) -> Dict[str, Any]:
     ev = [k for k in result.keywords if k["evidenced"]]
     return {"evidenced": len(ev), "before": sum(1 for k in ev if k["before"]), "after": sum(1 for k in ev if k["after"]),
-            "gaps": [k["term"] for k in result.keywords if not k["evidenced"]]}
+            "gaps": [k["term"] for k in result.keywords if not k["evidenced"]],
+            "match_before": result.scores.get("before"), "match_after": result.scores.get("after"),
+            "match_ceiling": result.scores.get("ceiling")}
 
 
 def render_changes_md(result: TailoredCV, title: str, company: str) -> str:
     ks = keyword_summary(result)
+    sc = result.scores or {}
     lines = [f"# CV changes for {title} at {company}", "",
              "Nothing here was invented: every line comes from your profile (`candidate_profile.json`). "
              "Review each change; edit `cv.json` and run `./jf prepare --render-only --ids <ID>` to rebuild the PDF.", ""]
+    if sc.get("after") is not None:
+        lines += ["## JD match", "",
+                  f"**JD match of this CV: {sc['after']}%**  ·  your full, untrimmed profile: {sc['before']}%  ·  "
+                  f"the most your current evidence allows: {sc['ceiling']}%.", "",
+                  ("The one-page CV keeps all the job evidence of your full profile."
+                   if sc["after"] >= sc["before"] else
+                   "Some job evidence did not fit on one page; see the table and *What only you can fix*.")
+                  + (" The gap to the maximum is evidence you have but no bullet shows (see below)." if sc["after"] < sc["ceiling"] else ""), "",
+                  "Scoring: must-have keywords weigh 3×, nice-to-haves 1×. A keyword shown in an experience or project "
+                  "bullet earns full credit, one that is only listed (skills/summary) earns 60%, and gaps earn nothing.", ""]
+        bal = sc.get("balance") or {}
+        if bal:
+            lines += ["| Keyword type | Job asks | You evidence | Shown in a bullet |", "|---|---|---|---|"]
+            lines += [f"| {kind} | {b['asked']} | {b['evidenced']} | {b['demonstrated']} |" for kind, b in bal.items()]
+            lines.append("")
+        ps = sc.get("per_section") or {}
+        if ps:
+            lines += ["Job keywords visible per section: " + " · ".join(f"{s.title()} {n}" for s, n in ps.items()), ""]
     if ks["evidenced"]:
         lines += [f"**Job keywords your profile supports: {ks['evidenced']}**.  Visible on the CV: "
                   f"{ks['before']} before, **{ks['after']} after** tailoring.", ""]
     if ks["gaps"]:
         lines += ["**Job keywords you do NOT have evidence for** (not added, do not claim these): " + ", ".join(ks["gaps"]), ""]
     if result.keywords:
-        lines += ["| Job keyword | In your profile | On master CV | On this CV |", "|---|---|---|---|"]
-        lines += [f"| {k['term']} | {'yes' if k['evidenced'] else 'no'} | {'yes' if k['before'] else 'no'} | {'yes' if k['after'] else 'no'} |"
+        lines += ["| Job keyword | Type | Must/Nice | In your profile | Summary | Experience | Projects | Skills | Status |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        tick = lambda k, s: "✓" if s in (k.get("sections") or []) else ""   # noqa: E731
+        lines += [f"| {k['term']} | {k.get('kind', '')} | {k.get('importance', '')} | {'yes' if k['evidenced'] else 'no'} | "
+                  f"{tick(k, 'summary')} | {tick(k, 'experience')} | {tick(k, 'projects')} | {tick(k, 'skills')} | {k.get('status', '')} |"
                   for k in result.keywords]
+        lines.append("")
+    if result.suggestions or ks["gaps"]:
+        lines += ["## What only you can fix", ""]
+        lines += [f"- {s}" for s in result.suggestions]
+        must = sc.get("must_gaps") or []
+        if must:
+            lines.append("- Must-have gaps (no evidence anywhere in your profile): " + ", ".join(must)
+                         + ". If you DO have this experience, add it to candidate_profile.json and re-run "
+                           "`./jf prepare --redo --ids <ID>`; otherwise address it honestly in the cover letter or interview.")
         lines.append("")
     lines += ["## What changed", ""] + ([f"- {c}" for c in result.changes] or ["- Nothing needed changing."]) + [""]
     if result.warnings:

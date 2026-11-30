@@ -152,6 +152,7 @@ def test_prepare_records_pack_in_both_workbooks_and_resets_signoff(books, monkey
     assert len(results) == 2
     a = {r["ID"]: r for r in approved.rows()}
     assert os.path.isdir(a[1]["Pack Folder"]) and a[1]["Cover Letter"] == "Yes" and a[1]["Docs OK"] == "No"
+    assert isinstance(a[1]["CV Match %"], int) and 0 < a[1]["CV Match %"] <= 100             # tailored CV's JD match recorded
     assert {r["ID"]: r["Pack Folder"] for r in scanned.rows()}[1] == a[1]["Pack Folder"]
 
 

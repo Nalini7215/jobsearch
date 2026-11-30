@@ -84,8 +84,9 @@ def run(args: argparse.Namespace):
             built = prepare_jobs(rows, scanned, approved, prof.get("candidate", {}),
                                  level=(prof.get("search_preferences") or {}).get("level"),
                                  cover_letter=getattr(args, "cover_letter", "auto"))
-            ui.print_table("Application packs (review these before applying)", ["ID", "Company", "CV", "Cover letter", "Status"],
-                           [[str(r.get("ID")), str(r.get("Company"))[:22], "tailored" if p.cv_tailored else "as-is", p.cover_letter, p.status]
+            ui.print_table("Application packs (review these before applying)", ["ID", "Company", "CV", "JD match", "Cover letter", "Status"],
+                           [[str(r.get("ID")), str(r.get("Company"))[:22], "tailored" if p.cv_tailored else "as-is",
+                             f"{p.cv_match}% / {p.cv_match_ceiling}%" if p.cv_match is not None else "-", p.cover_letter, p.status]
                             for r, p in built], status_col=None)
             for r, p in built:
                 for w in p.warnings:

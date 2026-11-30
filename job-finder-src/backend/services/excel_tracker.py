@@ -36,7 +36,7 @@ COLUMNS: List[Tuple[str, int]] = [
     ("Posted", 17), ("Closing Date", 14), ("Applied", 9), ("Status", 15), ("Approve", 9), ("ATS %", 8),
     ("Skills %", 9), ("Experience %", 12), ("Role Fit %", 10), ("Scored By", 11), ("Matched Skills", 32),
     ("Missing Skills", 32), ("Fit Summary", 55), ("UK Sponsor", 11), ("Level", 11), ("Role Level", 11), ("Years Exp", 10), ("Match", 9), ("Salary", 18),
-    ("Date Found", 12), ("Date Applied", 12), ("Notes", 40), ("Docs OK", 9), ("Cover Letter", 12),
+    ("Date Found", 12), ("Date Applied", 12), ("Notes", 40), ("Docs OK", 9), ("Cover Letter", 12), ("CV Match %", 11),
     ("Pack Folder", 42), ("Job URL", 55),
 ]
 HEADERS = [h for h, _ in COLUMNS]

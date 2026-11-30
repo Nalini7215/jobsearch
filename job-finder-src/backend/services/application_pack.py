@@ -45,6 +45,8 @@ class PackResult:
     cv_pdf: Optional[str]
     cover_letter: str                   # "Yes" | "No" | "Failed"
     warnings: List[str] = field(default_factory=list)
+    cv_match: Optional[int] = None      # JD match % of the tailored CV (None when not tailored this run)
+    cv_match_ceiling: Optional[int] = None
 
 
 # ─── paths ────────────────────────────────────────────────────────────────────
@@ -226,8 +228,20 @@ def _review_md(row: Dict[str, Any], res: "PackResult", tailored: Optional[cv_tai
     return "\n".join([f"# Review before applying: {row.get('Job Role')} at {row.get('Company')}", "",
                       f"Status: **{res.status}**   |   CV: {'tailored to this job' if (tailored and tailored.tailored) else 'NOT tailored (your profile as-is)'}"
                       f"   |   Cover letter: {cl_status}", "",
+                      ] + _match_lines(tailored) + [
                       "## Needs your attention" if flags else "## Nothing flagged", ""] + ([f"- {f}" for f in flags] + [""] if flags else [""]) +
                      ["## Steps", ""] + steps + [""])
+
+
+def _match_lines(tailored: Optional[cv_tailor.TailoredCV]) -> List[str]:
+    sc = (tailored.scores if tailored and tailored.tailored else None) or {}
+    if sc.get("after") is None:
+        return []
+    out = [f"**JD match of this CV: {sc['after']}%** (most your evidence allows: {sc['ceiling']}%). "
+           "Per-keyword table and gaps: `cv_changes.md`.", ""]
+    if sc.get("must_gaps"):
+        out += ["Must-have gaps: " + ", ".join(sc["must_gaps"]), ""]
+    return out
 
 
 def append_apply_log(folder: str, entry: str) -> None:
@@ -357,13 +371,16 @@ def build_pack(row: Dict[str, Any], candidate: dict, jd_text: str, *, level: Opt
 
     status = "Ready for review" if ok and (tailored is None or tailored.tailored) and not any("not tailored" in w.lower() for w in warnings) \
         else "Needs attention"
+    sc = (tailored.scores if tailored and tailored.tailored else None) or {}
     res = PackResult(folder=folder, status=status, cv_tailored=bool(tailored and tailored.tailored) or (tailored is None and os.path.isfile(os.path.join(folder, "cv_changes.md"))),
-                     cv_pdf=cv_pdf if ok else None, cover_letter=cl_status, warnings=warnings)
+                     cv_pdf=cv_pdf if ok else None, cover_letter=cl_status, warnings=warnings,
+                     cv_match=sc.get("after"), cv_match_ceiling=sc.get("ceiling"))
     _write(os.path.join(folder, "REVIEW.md"), _review_md(row, res, tailored, cl_status, cl_warn, facts))
     _write(os.path.join(folder, "manifest.json"), json.dumps({
         "id": row.get("ID"), "company": company, "role": title, "url": row.get("Job URL"),
         "generated_at": datetime.now().isoformat(timespec="seconds"), "status": res.status,
         "cv_tailored": res.cv_tailored, "cv_pdf": os.path.basename(cv_pdf) if ok else None, "pdf": facts,
         "cover_letter": cl_status, "warnings": warnings, "files": sorted(os.listdir(folder)),
+        "jd_match": sc or None,
     }, indent=2, default=str))
     return res

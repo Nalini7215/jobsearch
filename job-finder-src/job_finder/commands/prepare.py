@@ -60,7 +60,8 @@ def prepare_jobs(rows: List[Dict[str, Any]], scanned, approved, candidate: dict,
         results.append((r, res))
         note = f"Pack {res.status.lower()}"
         updates_a.append(({"row_id": r.get("ID")},
-                          {"Pack Folder": res.folder, "Cover Letter": res.cover_letter, "Docs OK": "No"}, note))
+                          {"Pack Folder": res.folder, "Cover Letter": res.cover_letter, "Docs OK": "No",
+                           **({"CV Match %": res.cv_match} if res.cv_match is not None else {})}, note))
         updates_s.append(({"row_id": r.get("ID")}, {"Pack Folder": res.folder}, None))
     if updates_a:
         approved.update_many(updates_a)
@@ -98,8 +99,10 @@ def run(args: argparse.Namespace):
     if not results:
         sys.exit(1)
     table = [[str(r.get("ID")), str(r.get("Company"))[:20], str(r.get("Job Role"))[:30],
-              "tailored" if res.cv_tailored else "as-is", res.cover_letter, res.status] for r, res in results]
-    ui.print_table("Application packs", ["ID", "Company", "Role", "CV", "Cover letter", "Status"], table, status_col=None)
+              "tailored" if res.cv_tailored else "as-is",
+              f"{res.cv_match}% / {res.cv_match_ceiling}%" if res.cv_match is not None else "-", res.cover_letter, res.status]
+             for r, res in results]
+    ui.print_table("Application packs", ["ID", "Company", "Role", "CV", "JD match", "Cover letter", "Status"], table, status_col=None)
     for r, res in results:
         for w in res.warnings:
             ui.warn(f"#{r.get('ID')} {r.get('Company')}: {w}")

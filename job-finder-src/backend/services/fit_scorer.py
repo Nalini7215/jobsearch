@@ -102,6 +102,8 @@ def candidate_profile_text(candidate: dict) -> str:
             if e.get("technologies"):
                 L.append(f"    technologies: {', '.join(map(str, e['technologies']))}")
             L += [f"    * {b}" for b in _bullets(e)]
+            if e.get("soft_skills"):
+                L.append(f"    soft skills shown in this role: {', '.join(map(str, e['soft_skills']))}")
 
     projects = candidate.get("projects") or []
     if projects:
@@ -109,7 +111,10 @@ def candidate_profile_text(candidate: dict) -> str:
         for p in projects:
             if isinstance(p, dict):
                 tech = f" [{', '.join(map(str, p.get('technologies') or []))}]" if p.get("technologies") else ""
-                L.append(f"- {p.get('title', '')}{tech}: {p.get('description', '')}")
+                desc = p.get("description", "")
+                L.append(f"- {p.get('title', '')}{tech}: {'; '.join(map(str, desc)) if isinstance(desc, list) else desc}")
+                if p.get("soft_skills"):
+                    L.append(f"    soft skills shown: {', '.join(map(str, p['soft_skills']))}")
 
     skills: List[str] = []
     for key in ("core_skills", "skills"):
