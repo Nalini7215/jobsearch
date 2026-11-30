@@ -16,6 +16,7 @@ examples:
   job-finder tracker --status blocked    applications waiting on a CAPTCHA or login
   job-finder tracker --json | jq .summary machine-readable output
   job-finder ats --jd-url <url>          score your resume against one job, with skill breakdown
+  job-finder gaps                        skills you miss most often across the current search's jobs
   job-finder cover-letter "AI Engineer" Acme --jd-url <url> --out letter.txt
   job-finder export apps.csv --status applied   export tracked applications
 
@@ -233,7 +234,14 @@ def build_parser(version: str) -> argparse.ArgumentParser:
     tracker_parser.add_argument("--limit", type=int, default=20, help="Max entries to list (default: 20, 0 = all)")
     tracker_parser.add_argument("--json", action="store_true", help="Print results as JSON")
 
-    for _p in (approve_parser, prep_parser, review_parser, apply_parser, open_parser, tracker_parser):
+    gaps_parser = subparsers.add_parser("gaps", help="Skills you are missing most often across the jobs a search found (writes gaps_report.md)")
+    gaps_parser.add_argument("--all", action="store_true", help="Aggregate over every search, not just the current one")
+    gaps_parser.add_argument("--top", type=int, default=25, help="How many gaps to show (default: 25)")
+    gaps_parser.add_argument("--status", type=str, default="all", help="Only rows with these statuses, comma-separated (default: all)")
+    gaps_parser.add_argument("--out", type=str, default=None, help="Where to write the markdown report (default: the search's folder)")
+    gaps_parser.add_argument("--json", action="store_true", help="Print results as JSON")
+
+    for _p in (approve_parser, prep_parser, review_parser, apply_parser, open_parser, tracker_parser, gaps_parser):
         _p.add_argument("--search", type=str, default=None, metavar="NAME", help="Work on this search's Excel instead of the current one (see `job-finder searches`)")
 
     # 10. Company subcommand (Agent-Reach Culture Brief)

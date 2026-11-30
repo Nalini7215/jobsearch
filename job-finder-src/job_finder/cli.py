@@ -131,6 +131,10 @@ def _main():
         from job_finder.commands.searches import run as _run
         _run(args)
 
+    elif args.subcommand == "gaps":
+        from job_finder.commands.gaps import run as _run
+        _run(args)
+
     elif args.subcommand == "scan":
         from job_finder.commands.scan import run as _run
         _run(args)
