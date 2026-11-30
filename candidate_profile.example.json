@@ -40,7 +40,12 @@
         ],
         "highlights": [
           "Architected low-latency microservices handling 25,000+ RPS with 99.99% uptime SLA.",
-          "Led development of real-time search indexing pipeline reducing query latencies by 45%."
+          "Led development of real-time search indexing pipeline reducing query latencies by 45%.",
+          "Presented latency and reliability findings to product stakeholders in quarterly reviews."
+        ],
+        "soft_skills": [
+          "stakeholder communication",
+          "mentoring"
         ]
       }
     ],
@@ -54,7 +59,10 @@
           "FastAPI"
         ],
         "url": "https://github.com/janedoe/llm-orchestrator",
-        "description": "High-throughput model serving platform with automatic token-bucket rate limiting and fallback cascades."
+        "description": "High-throughput model serving platform with automatic token-bucket rate limiting and fallback cascades.",
+        "soft_skills": [
+          "open-source collaboration"
+        ]
       }
     ],
     "core_skills": [

@@ -477,7 +477,7 @@ def _apply_plan(master: Dict[str, Any], plan: Dict[str, Any]):
         if dropped or reordered:
             changes.append(f"BULLETS {exp['role']} at {exp['company']}: showing {len(keep)} of {len(orig)}"
                            + (", reordered by relevance" if reordered else "")
-                           + (f"; left out: " + " | ".join(orig[j][:70] + "…" for j in range(len(orig)) if j not in keep) if dropped else ""))
+                           + ("; left out: " + " | ".join(orig[j][:70] + "…" for j in range(len(orig)) if j not in keep) if dropped else ""))
 
     # ── projects (order + verified rewrites) ──
     order = [j for j in plan.get("project_order") or [] if isinstance(j, int) and 0 <= j < len(master["projects"])]

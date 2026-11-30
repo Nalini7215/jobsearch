@@ -1,6 +1,18 @@
-# AgenticQuantF
+# jobsearch
 
-This is a place where I find all the quant roles and jobs that are getting transitioned into Agentic based ones and this place acts as a repo that has all the projects that are highly demanded in the new era go agentic quant analyst.
+An approve-first job-application pipeline: it finds jobs, scores your fit honestly, tailors a CV to each job's
+description without inventing anything, and only applies after you have approved the job **and** signed off its documents.
+
+Based on [AgenticQuantF](https://github.com/lokesMCI/AgenticQuantF) (MIT), which builds on
+[`job-finder-ai`](https://github.com/AkhilBaja3005/job-finder) (MIT). What this version adds:
+
+| | |
+|---|---|
+| **CV tailored to the JD, balanced across sections** | Job keywords are typed (technical / soft / domain, must / nice). Every keyword your profile evidences is made visible where it belongs: shown in an experience or project bullet, and technical/domain ones also in Skills. Left-out evidence is brought back automatically. Soft skills are shown in bullets (never stuffed into Skills) and only where that role evidences them. Up to 6 verified rewordings, including project bullets. |
+| **JD match score and gaps for every CV** | `cv_changes.md` shows the JD match of the tailored CV, the best your evidence allows, a per-keyword table (Summary / Experience / Projects / Skills), the technical vs soft balance, and what only you can fix. The score is also in `REVIEW.md`, the **CV Match %** column and the `approve` / `prepare` tables. |
+| **Cross-job gap report** | `./jf gaps` ranks the skills you are missing across all jobs in a search, highlights *near misses* (jobs you would otherwise fit) and flags gaps your profile already shows. |
+
+See [What's different from AgenticQuantF](#whats-different-from-agenticquantf) at the end for the details.
 
 ---
 
@@ -20,7 +32,7 @@ scan  ──►  scanned_jobs.xlsx  ──►  (you tick Approve)  ──►  ap
 * **A CV that cannot invent facts:** the CV is tailored by *choosing and ordering your own bullets* and is checked line by line against your profile. Anything it cannot verify is discarded and the reason is written to a change log.
 * **One folder per job** with everything: job description, fit analysis, CV (PDF + editable source), change log, cover letter, apply log.
 
-> Built on the open-source [`job-finder-ai`](https://github.com/AkhilBaja3005/job-finder) (MIT, by Akhil Baja), vendored in `job-finder-src/`, with the scan/approve/prepare/review/apply workflow, Excel trackers, field-wide topic search, evidence-based scoring and CV/cover-letter packs added on top. See `job-finder-src/LICENSE`.
+> Built on the open-source [`job-finder-ai`](https://github.com/AkhilBaja3005/job-finder) (MIT, by Akhil Baja), vendored in `job-finder-src/`, with the scan/approve/prepare/review/apply workflow, Excel trackers, field-wide topic search, evidence-based scoring and CV/cover-letter packs added by [AgenticQuantF](https://github.com/lokesMCI/AgenticQuantF) (MIT), and the balanced JD tailoring, JD match score and gap report added here. See `LICENSE` and `job-finder-src/LICENSE`.
 
 ---
 
@@ -37,8 +49,8 @@ scan  ──►  scanned_jobs.xlsx  ──►  (you tick Approve)  ──►  ap
 ## 2. Setup (about 5 minutes)
 
 ```bash
-git clone https://github.com/lokesMCI/AgenticQuantF.git
-cd AgenticQuantF
+git clone https://github.com/Nalini7215/jobsearch.git
+cd jobsearch
 ./setup.sh                  # creates .venv, installs everything, installs Chromium, creates .env + candidate_profile.json
 ```
 
@@ -47,6 +59,16 @@ Then fill in the two private files that `setup.sh` created (both are git-ignored
 1. **`.env`**: set `GEMINI_API_KEY` and `MASTER_RESUME_PATH=/full/path/to/your_resume.pdf`. Everything else is optional (see comments in `.env.example`).
 2. **`candidate_profile.json`**: replace the example with **your** details: contact info, work-eligibility facts (citizenship, sponsorship), education, experience (with bullet points), projects, skills, and the `search_preferences` block (topics, level, locations, time window).
    *The profile is the single source of truth: the CV and cover letters can only use what is written here, so put your real achievements (with numbers) in it.*
+
+   **Tips for the best tailoring:**
+   * Give each role **more bullets than fit on one page** (6-10 is fine). Tailoring picks the ones each job needs; it cannot pick what is not there.
+   * Show soft skills **in action** inside bullets ("Presented risk findings to stakeholders in monthly reviews"), and list the soft skills a role or project genuinely shows in its optional `soft_skills` field:
+     ```json
+     { "company": "Bank", "role": "Software Engineer", "highlights": ["..."],
+       "soft_skills": ["stakeholder communication", "mentoring"] }
+     ```
+     `soft_skills` is **evidence only**: it is never printed on the CV, but it allows a reworded bullet *in that role* to name the soft skill, and the fit scorer sees it.
+   * Projects can have a list of bullets in `description`, so they can be selected and reworded like experience.
 
 ```bash
 ./jf doctor                 # health check: every line should say ok (warn lines are optional)
@@ -173,7 +195,7 @@ Rows that cannot be applied to are refused with a reason (already applied, you f
 For every newly approved job, one folder under `applications/` is created (details in section 4):
 
 * the **job description** is saved,
-* the **CV is tailored** to the job (reordered/trimmed from *your own* bullets, with a line-by-line change log and a keyword before/after table),
+* the **CV is tailored** to the job (selected, reordered and lightly reworded from *your own* bullets, balanced so each job keyword you evidence shows up in the right sections), with a line-by-line change log, a **JD match score** and a per-keyword coverage table,
 * a **cover letter is written only if the posting asks for one** (`--cover-letter always|never` to force),
 * a **`REVIEW.md` checklist** tells you what to check.
 
@@ -182,6 +204,24 @@ For every newly approved job, one folder under `applications/` is created (detai
 ./jf prepare --ids 3 --redo           # regenerate from scratch
 ./jf prepare --ids 3 --render-only    # rebuild the PDFs after you edited cv.json / cover_letter.txt (no LLM call)
 ```
+
+#### Step 1b (any time): what are you missing most? `./jf gaps`
+
+```bash
+./jf gaps                       # the current search: most common gaps, near misses, tools, writes gaps_report.md
+./jf gaps --all                 # every search together
+./jf gaps --status New --top 15 # only jobs you have not acted on yet
+./jf gaps --json                # machine-readable
+```
+
+| Column | Meaning |
+|---|---|
+| **Missing in** / **% jobs** | jobs where it is a must-have you show no evidence for |
+| **Near miss** | of those, jobs you otherwise fit (ATS 50-79%): closing this gap is what moves them into the "apply" pile |
+| **Partial** | jobs where your evidence is only adjacent or weaker |
+| **In profile now** | your *current* profile already shows it: the job was scored on an older profile, or wants more than you wrote |
+
+Requirement wordings are merged ("Strong experience with Kubernetes", "3+ years of Kubernetes" → **Kubernetes**), and named tools inside long requirements get their own table. Use it to decide what to learn, which project to build next, or which experience you forgot to put in your profile.
 
 ### Step 4: Review and sign off (manual, required)
 
@@ -220,7 +260,7 @@ Safety nets: a missing resume file stops the run before any browser opens; appli
 ## 4. Files and folders the tool generates
 
 ```
-AgenticQuantF/                      (your working folder; everything below marked "private" is git-ignored)
+jobsearch/                          (your working folder; everything below marked "private" is git-ignored)
 ├── README.md  jf  setup.sh  .env.example  candidate_profile.example.json  LICENSE      committed
 ├── job-finder-src/                                                                       committed: the application code
 │
@@ -232,6 +272,7 @@ AgenticQuantF/                      (your working folder; everything below marke
 │   ├── approved_jobs.xlsx                private: its queue `apply` reads (only jobs you approved)
 │   └── searches/<search-name>/           private: ONE FOLDER PER SEARCH, each with its own
 │       ├── search.json                   what was searched (topics, level, location) + scan history
+│       ├── gaps_report.md                written by `./jf gaps`
 │       ├── scanned_jobs.xlsx             everything that search found
 │       └── approved_jobs.xlsx            that search's apply queue
 │
@@ -243,7 +284,7 @@ AgenticQuantF/                      (your working folder; everything below marke
 │       ├── fit_analysis.md               each requirement: met / partial / NOT met, with your evidence
 │       ├── cv.pdf                        the tailored CV that will be UPLOADED
 │       ├── cv.json  cv.html              editable source of cv.pdf (edit cv.json, then `prepare --render-only`)
-│       ├── cv_changes.md                 exactly what changed vs your profile, keyword coverage before/after, gaps
+│       ├── cv_changes.md                 JD match score, per-keyword section table, tech/soft balance, what changed, gaps
 │       ├── cover_letter.txt              only if the job asks for one: pasted VERBATIM into the form
 │       ├── cover_letter.pdf              the same letter as a file, for forms that want an upload
 │       ├── cover_letter_notes.md         validator warnings, requirements you cannot evidence, alternative openings
@@ -259,7 +300,7 @@ AgenticQuantF/                      (your working folder; everything below marke
     └── jd_cache.db …                     cached job pages
 ```
 
-**`scanned_jobs.xlsx` / `approved_jobs.xlsx` columns:** ID · Company · Job Role · Location · Platform · Posted · **Closing Date** · **Applied** · **Status** · **Approve** · ATS % · Skills % · Experience % · Role Fit % · **Scored By** · Matched / Missing Skills · **Fit Summary** · UK Sponsor · Level · **Role Level** · **Years Exp** · **Match** (Core/Related) · Salary · Date Found / Applied · **Notes** · **Docs OK** · **Cover Letter** · **Pack Folder** · Job URL.
+**`scanned_jobs.xlsx` / `approved_jobs.xlsx` columns:** ID · Company · Job Role · Location · Platform · Posted · **Closing Date** · **Applied** · **Status** · **Approve** · ATS % · Skills % · Experience % · Role Fit % · **Scored By** · Matched / Missing Skills · **Fit Summary** · UK Sponsor · Level · **Role Level** · **Years Exp** · **Match** (Core/Related) · Salary · Date Found / Applied · **Notes** · **Docs OK** · **Cover Letter** · **CV Match %** · **Pack Folder** · Job URL.
 Statuses: New → **Approved** → **Applied** (or Needs Review / Closed) · also Shortlisted, Interview, Offer, Rejected, Skipped, Withdrawn. Row colours: green = applied, blue = approved, orange = closes within 7 days, grey = closed. Save and close the file in Excel before running `approve`/`apply`.
 
 ---
@@ -273,16 +314,25 @@ No real ATS gives candidates a number, so this is an **evidence-based fit estima
 * **Scored By** shows the engine: `AI` (full analysis), `Keyword` (fixed-list fallback if the LLM was unavailable) or `Listing estimate` (no description could be fetched).
 * `./jf ats --jd-url "<link>"` explains the score for one job requirement by requirement.
 
-### How the CV is tailored without inventing anything
+### How the CV is tailored to the JD without inventing anything
 
-The model never writes a free-form CV. It returns a **plan over your existing material** (which bullets to keep and in what order, how to order your skills, a retargeted summary, a few optional rewordings, the job's key terms). Code then verifies it, and anything unverifiable is thrown away:
+The model never writes a free-form CV. It returns a **plan over your existing material**: the job's 10-15 key requirements (each typed **technical / soft / domain** and **must / nice**), which bullets to keep and in what order, which projects, how to order your skills, a retargeted summary and up to **6 rewordings** of experience or project bullets. Code then verifies it, and anything unverifiable is thrown away:
 
 * roles, companies, dates and degrees are copied untouched; every role keeps at least one bullet,
 * a summary or reworded bullet may only use **numbers and tool names that already exist in your profile**, must keep the original's numbers/headline proof, may only use **words your profile already uses**, and may not contain marketing filler ("passionate", "highly motivated"…) or **job keywords you have no evidence for**,
-* a skill is shown only if your profile mentions it,
+* a reworded bullet may only introduce a **soft skill that its own role/project shows** (in its bullets or its `soft_skills` list),
+* a keyword counts as evidenced only if **one line** of your profile shows it (words scattered across the profile do not count),
 * if the first plan has problems the model is told exactly what was wrong and gets **one** retry; what still fails is dropped and your original wording stays.
 
-`cv_changes.md` lists every change, every rejected suggestion, and the job keywords you do **not** have evidence for (shown as gaps; never added). The CV is a single-column, text-based PDF (an ATS can read it) that is tightened automatically to fit one page. Cover letters use a separate generator with a fact-checker (length, clichés, placeholders, numbers not in your profile) and a plain factual fallback.
+Then a **balancing pass** (plain code, no LLM) makes every evidenced keyword visible where recruiters and ATS parsers look, must-haves first:
+
+1. a keyword shown only in a bullet or project the plan left out brings it back; when the page is full it replaces a kept bullet that shows **no** job keyword (never a role's only bullet),
+2. evidenced **technical / domain** keywords are added to Skills and the job's skills move to the front,
+3. **soft** skills are never put in Skills; if one is evidenced but no bullet shows it, you get a suggestion to reword a bullet in that role yourself.
+
+**JD match score:** each keyword earns full credit when shown in an experience or project bullet, 60% when only listed (Skills or summary), nothing when missing; must-haves weigh 3×. `cv_changes.md` reports the score of this CV, of your full untrimmed profile, and the **maximum your evidence allows**. The difference between the score and the maximum is evidence you have but the CV does not show. The difference between the maximum and 100% is real gaps, which you can only close by gaining the skill or adding experience you forgot.
+
+`cv_changes.md` lists the score, a per-keyword table (type, must/nice, Summary / Experience / Projects / Skills, status: Demonstrated / Listed only / Not shown / Gap), the technical vs soft balance, *What only you can fix*, every change and every rejected suggestion. Job keywords you have no evidence for are shown as gaps and never added. The CV is a single-column, text-based PDF (an ATS can read it) that is tightened automatically to fit one page. Cover letters use a separate generator with a fact-checker (length, clichés, placeholders, numbers not in your profile) and a plain factual fallback.
 
 ---
 
@@ -301,6 +351,7 @@ The model never writes a free-form CV. It returns a **plan over your existing ma
 ./jf boards refresh                           # 0. (weekly) index ~8,500 company boards
 ./jf topic cyber security                     # what a topic covers (--refresh to rebuild)
 ./jf scan cyber security internships          # 1. find + score jobs  -> this search's own Excel
+./jf gaps                                     #    most common missing skills across those jobs
 ./jf searches                                 #    list searches (one Excel each); `searches use NAME` to switch
 ./jf open                                     # 2. review in Excel, tick Approve = Yes
 ./jf approve                                  # 3. queue them + build packs (CV, cover letter, notes)
@@ -330,11 +381,21 @@ The model never writes a free-form CV. It returns a **plan over your existing ma
 ```bash
 .venv/bin/python -m pytest job-finder-src/tests/test_excel_tracker.py job-finder-src/tests/test_approval.py \
   job-finder-src/tests/test_scan_apply_flow.py job-finder-src/tests/test_role_spec.py job-finder-src/tests/test_fit_scorer.py \
-  job-finder-src/tests/test_resume_audit.py job-finder-src/tests/test_cv_tailor.py job-finder-src/tests/test_application_pack.py
+  job-finder-src/tests/test_resume_audit.py job-finder-src/tests/test_cv_tailor.py job-finder-src/tests/test_application_pack.py \
+  job-finder-src/tests/test_cv_balance.py job-finder-src/tests/test_gap_report.py job-finder-src/tests/test_searches.py
 ```
 These tests are offline (the LLM, job boards and browser agent are mocked; one test renders a real PDF with Chromium and skips if it is unavailable). Other test files in `job-finder-src/tests/` come from the upstream project and need network access and API keys.
 
-Key modules (all under `job-finder-src/`): `backend/services/` · `role_spec.py` (topics → searches + title filter) · `fit_scorer.py` (evidence-based scoring) · `excel_tracker.py` · `approval.py` · `cv_tailor.py` · `application_pack.py` · `resume_audit.py` · `closing_date.py`; commands in `job_finder/commands/` (`scan`, `approve`, `prepare`, `review`, `apply`, `topic`, `ats`, `open`).
+Key modules (all under `job-finder-src/`): `backend/services/` · `role_spec.py` (topics → searches + title filter) · `fit_scorer.py` (evidence-based scoring) · `excel_tracker.py` · `approval.py` · `cv_tailor.py` (tailoring, balancing, JD match) · `gap_report.py` · `application_pack.py` · `resume_audit.py` · `closing_date.py`; commands in `job_finder/commands/` (`scan`, `gaps`, `approve`, `prepare`, `review`, `apply`, `topic`, `ats`, `open`).
+
+## What's different from AgenticQuantF
+
+* `backend/services/cv_tailor.py`: typed keywords; one-line evidence rule; up to 6 verified rewordings, including project bullets; soft-skill rule; balancing pass; coverage table and JD match score (before / after / maximum); richer `cv_changes.md`.
+* Optional `soft_skills` on roles and projects in `candidate_profile.json` (evidence only, never printed; also shown to the fit scorer).
+* `backend/services/gap_report.py` + `./jf gaps`: cross-job gap report.
+* `REVIEW.md`, `manifest.json` (`jd_match`), the new **CV Match %** Excel column and the `approve` / `prepare` tables show the JD match.
+* The approve-first flow is unchanged: `scan` never applies, `apply` needs **Approve = Yes**, a signed-off pack (**Docs OK = Yes**) and a y/N confirmation. The inherited `job-finder-scanner`, `targetjobs --auto-apply` and `jobserve --auto-apply` commands still exist from upstream; do not use them if you want every application approved.
+* Tests: `tests/test_cv_balance.py`, `tests/test_gap_report.py` (offline).
 
 ## License
 
