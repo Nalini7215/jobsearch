@@ -39,6 +39,8 @@ scan  ──►  scanned_jobs.xlsx  ──►  (you tick Approve)  ──►  ap
 
 ## Local web page and Windows (no Excel, no `./jf` needed)
 
+**Windows, easiest:** double-click `start.bat`. First run installs everything; every run opens the job board in your browser.
+
 `job-finder web` opens a small page at http://127.0.0.1:8765: jobs with ATS % and CV match, matched skills and gaps,
 an **Approve** button (builds the tailored CV), links to `cv.pdf` / `REVIEW.md` / `cv_changes.md`, **Docs OK**,
 **Mark applied** and a **Gap report** button. It has no login and listens on this computer only. It never submits
