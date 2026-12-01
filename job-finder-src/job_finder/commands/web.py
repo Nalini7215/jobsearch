@@ -55,7 +55,16 @@ def api_searches():
     return {"current": cur, "searches": [{"name": s.name, "exists": bool(s.exists)} for s in searches.list_searches()]}
 
 
-def api_jobs(name):
+def _bucket(search_name, row):
+    n = (search_name or "").lower()
+    for suffix, label in (("intern", "Entry level"), ("graduate", "Entry level"), ("experienced", "Experienced")):
+        if n.endswith(suffix):
+            return label
+    lv = f"{row.get('Level') or ''} {row.get('Role Level') or ''}".lower()
+    return "Entry level" if any(w in lv for w in ("intern", "graduate", "junior", "entry")) else "Experienced"
+
+
+def _jobs_of(name):
     s, scanned, approved = _trackers(name)
     appr = {r.get("ID"): r for r in approved.rows()}
     out = []
@@ -69,6 +78,8 @@ def api_jobs(name):
         with _BUILD_LOCK:
             building = _BUILD.get((s.name, r.get("ID")), "")
         row.update({
+            "search": s.name,
+            "level": _bucket(s.name, r),
             "approved": str(a.get("Status") or "") in ("Approved", "Applied", "Interview", "Offer") or str(r.get("Status")) == "Approved",
             "applied": str(a.get("Applied") or r.get("Applied") or "No") == "Yes",
             "docs_ok": str(a.get("Docs OK") or "No") == "Yes",
@@ -77,7 +88,18 @@ def api_jobs(name):
             "build": building,
         })
         out.append(row)
-    return {"search": s.name, "jobs": out}
+    return out
+
+
+def api_jobs(name):
+    if name == "__all__":
+        from backend.services import searches
+        jobs = []
+        for s in searches.list_searches():
+            if s.exists:
+                jobs += _jobs_of(s.name)
+        return {"search": "__all__", "jobs": jobs}
+    return {"search": _search(name).name, "jobs": _jobs_of(name)}
 
 
 def _build_packs(name, ids):
@@ -217,6 +239,29 @@ def api_keys_save(body):
     return {"saved": changed}
 
 
+_NOISE = None
+
+
+def _tidy(log):
+    """Hide Python-on-Windows shutdown noise (closed pipe warnings) so the real error is visible."""
+    import re
+    global _NOISE
+    if _NOISE is None:
+        _NOISE = re.compile(r"Exception ignored (?:while|in)[^\n]*\n(?:[ \t]+[^\n]*\n|Traceback[^\n]*\n)*?(?:ValueError|ResourceWarning|OSError)[^\n]*\n?", re.M)
+    return _NOISE.sub("", log)
+
+
+def _hint(log):
+    import re
+    low = log.lower()
+    if re.search(r"429|quota|resource_exhausted|rate.?limit|too many requests", low):
+        return ("The AI (Gemini) limit was hit: free keys allow only so many requests per minute/day. Wait and run again, "
+                "tick 'quick (no AI scoring)', or add more keys separated by commas in GEMINI_API_KEYS.")
+    if "api key" in low and ("invalid" in low or "not set" in low or "missing" in low):
+        return "The Gemini key is missing or invalid. Open 3. Setup and save it."
+    return ""
+
+
 def api_run(body):
     """Run `scan ...` or `boards refresh` as a child process and keep its output for the page to show."""
     import shlex
@@ -246,9 +291,17 @@ def api_run(body):
             env = dict(os.environ, JOB_FINDER_ROOT=_workspace(), JOB_FINDER_NO_UPDATE_CHECK="1", PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
             p = subprocess.Popen([sys.executable, "-m", "job_finder.cli", *cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, env=env, text=True, encoding="utf-8", errors="replace")
+            raw = []
             for line in p.stdout:
+                raw.append(line)
                 with _JOB_LOCK:
                     _JOB["log"] = (_JOB["log"] + line)[-20000:]
+            try:
+                os.makedirs(os.path.join(_workspace(), "data"), exist_ok=True)
+                with open(os.path.join(_workspace(), "data", "last_run.log"), "w", encoding="utf-8") as f:
+                    f.write("".join(raw))
+            except OSError:
+                pass
             p.wait()
             rc = p.returncode
         except Exception as e:
@@ -264,14 +317,16 @@ def api_run(body):
 
 def api_gaps(name):
     from job_finder.commands import gaps
-    s = _search(name)
-    args = argparse.Namespace(all=False, top=25, status="all", out=None, json=False, search=s.name)
+    every = name == "__all__"
+    s = _search(None if every else name)
+    args = argparse.Namespace(all=every, top=25, status="all", out=None, json=False, search=None if every else s.name)
     with contextlib.redirect_stdout(io.StringIO()):
         try:
             gaps.run(args)
         except SystemExit:
             pass
-    path = os.path.join(s.folder, "gaps_report.md")
+    from backend.services import searches as _sr
+    path = os.path.join(_sr.tracker_dir() if every else s.folder, "gaps_report.md")
     return {"markdown": open(path, encoding="utf-8").read() if os.path.isfile(path) else "No gap report yet. Scan some jobs first."}
 
 
@@ -314,7 +369,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, api_profile_get())
             if u.path == "/api/job_status":
                 with _JOB_LOCK:
-                    return self._send(200, dict(_JOB))
+                    j = dict(_JOB)
+                j["log"] = _tidy(j["log"])
+                j["hint"] = _hint(j["log"])
+                return self._send(200, j)
             if u.path == "/api/excel":
                 sr = _search(q.get("search"))
                 path = sr.approved if q.get("kind") == "approved" else sr.scanned
@@ -419,7 +477,7 @@ saves them to the sheet. Nothing is applied. When it finishes, go to <b>1. Jobs<
 <pre id="log" style="background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;max-height:420px;overflow:auto;margin-top:12px;white-space:pre-wrap">Nothing running.</pre></section>
 <div id="jobsView"><header>
 <select id="search"></select>
-<input id="q" placeholder="filter text" size="18"><select id="st"><option value="">All</option><option>New</option><option>Approved</option><option>Applied</option><option>Skipped</option></select>
+<input id="q" placeholder="filter text" size="18"><select id="lv"><option value="">All levels</option><option>Entry level</option><option>Experienced</option></select><select id="st"><option value="">All</option><option>New</option><option>Approved</option><option>Applied</option><option>Skipped</option></select>
 <label class="sm">min ATS <input id="min" type="number" value="0" style="width:60px"></label>
 <span style="flex:1"></span>
 <button class="p" id="bApprove">Approve selected</button>
@@ -428,7 +486,7 @@ saves them to the sheet. Nothing is applied. When it finishes, go to <b>1. Jobs<
 <div id="msg"></div><div class="sm" id="pdfnote" style="padding:0 16px"></div><div id="gaps"></div>
 <table><thead><tr><th><input type="checkbox" id="all"></th>
 <th data-k="ID">ID</th><th data-k="Company">Company</th><th data-k="Job Role">Role</th><th data-k="Location">Location</th>
-<th data-k="Platform">Source</th><th data-k="ATS %">ATS %</th><th data-k="cv_match">CV match</th><th data-k="Status">Status</th><th>Files / actions</th></tr></thead>
+<th data-k="level">Level</th><th data-k="Platform">Source</th><th data-k="ATS %">ATS %</th><th data-k="cv_match">CV match</th><th data-k="Status">Status</th><th>Files / actions</th></tr></thead>
 <tbody id="rows"></tbody></table>
 <div id="empty" class="sm" style="padding:24px;display:none">No jobs yet. Go to <b>2. Scan for jobs</b> (and check <b>3. Setup</b> first).</div></div>
 <script>
@@ -440,48 +498,51 @@ function msg(t,bad){const m=$("#msg");m.textContent=t;m.style.display=t?"block":
 async function api(path,body){const r=await fetch(path,body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({search,...body})}:{});
  const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
 async function loadSearches(){const j=await api("/api/searches");const s=$("#search");
- s.innerHTML=j.searches.filter(x=>x.exists).map(x=>`<option ${x.name===j.current?"selected":""}>${esc(x.name)}</option>`).join("")||"<option>(no scans yet)</option>";
- search=s.value}
+ const keep=search;s.innerHTML='<option value="__all__">All searches (merged)</option>'+j.searches.filter(x=>x.exists).map(x=>`<option>${esc(x.name)}</option>`).join("");
+ s.value=[...s.options].some(o=>o.value===keep)?keep:"__all__";search=s.value}
 async function load(){try{const j=await api("/api/jobs?search="+encodeURIComponent(search));JOBS=j.jobs;render();
  if(JOBS.some(x=>x.build==="building"))setTimeout(load,3000)}catch(e){msg("Could not load: "+e.message,1)}}
 function visible(){const q=$("#q").value.toLowerCase(),st=$("#st").value,mn=+$("#min").value||0;
- return JOBS.filter(j=>(!st||j.Status===st||(st==="Approved"&&j.approved))&&(j["ATS %"]||0)>=mn&&(!q||JSON.stringify(j).toLowerCase().includes(q)))
+ return JOBS.filter(j=>(!$("#lv").value||j.level===$("#lv").value)&&(!st||j.Status===st||(st==="Approved"&&j.approved))&&(j["ATS %"]||0)>=mn&&(!q||JSON.stringify(j).toLowerCase().includes(q)))
  .sort((a,b)=>{const k=SORT[0],x=a[k]??-1,y=b[k]??-1;return (x>y?1:x<y?-1:0)*SORT[1]})}
-function links(j){let h=j.pack_files.map(f=>`<a target="_blank" href="/pack/${j.ID}/${encodeURIComponent(f)}?search=${encodeURIComponent(search)}">${esc(f)}</a>`).join(" · ");
+function links(j){let h=j.pack_files.map(f=>`<a target="_blank" href="/pack/${j.ID}/${encodeURIComponent(f)}?search=${encodeURIComponent(j.search)}">${esc(f)}</a>`).join(" · ");
  if(j.build!=="building"&&j.approved&&!j.applied&&j.pack_files.includes("cv.html")&&!j.pack_files.includes("cv.pdf"))h+=' <span class="gap" title="Run once:  playwright install chromium   then press Rebuild CV">cv.pdf not made yet - see note below</span>';
  if(j.build==="building")h+=' <span class="pill">building CV…</span>';else if(j.build.startsWith("error"))h+=` <span class="gap">${esc(j.build)}</span>`;return h}
 function render(){const body=$("#rows");body.innerHTML="";$("#empty").style.display=JOBS.length?"none":"block";
  $("#pdfnote").textContent=JOBS.some(j=>j.approved&&!j.applied&&j.pack_files.includes("cv.html")&&!j.pack_files.includes("cv.pdf"))?"cv.pdf could not be created. Run this once in PowerShell:  playwright install chromium  - then press Rebuild CV. (You can open cv.html meanwhile.)":"";
  for(const j of visible()){const tr=document.createElement("tr");tr.className="job";
   const st=j.applied?"Applied":j.approved?"Approved":j.Status||"New";
-  tr.innerHTML=`<td><input type="checkbox" class="sel" value="${j.ID}"></td><td>${j.ID}</td><td>${esc(j.Company)}</td>
-  <td><a href="#" class="tog" data-id="${j.ID}">${esc(j["Job Role"])}</a></td><td>${esc(j.Location)}</td><td>${esc(j.Platform)}</td>
+  tr.innerHTML=`<td><input type="checkbox" class="sel" value="${esc(K(j))}"></td><td>${j.ID}</td><td>${esc(j.Company)}</td>
+  <td><a href="#" class="tog" data-id="${esc(K(j))}">${esc(j["Job Role"])}</a></td><td>${esc(j.Location)}</td><td><span class="pill">${esc(j.level)}</span></td><td>${esc(j.Platform)}</td>
   <td class="${cls(j["ATS %"])}">${j["ATS %"]??""}</td><td class="${cls(j.cv_match)}">${j.cv_match??""}</td><td><span class="pill">${esc(st)}</span>${j.docs_ok?' <span class="pill">docs OK</span>':""}</td>
-  <td>${links(j)} ${j.approved&&!j.applied&&j.pack_files.includes("cv.pdf")?` <button data-a="docs_ok" data-id="${j.ID}">${j.docs_ok?"Undo docs OK":"Docs OK"}</button>`:""}
-  ${j.approved&&!j.applied?` <button data-a="build" data-id="${j.ID}">Rebuild CV</button>`:""}
-  ${j.approved&&!j.applied?` <button data-a="applied" data-id="${j.ID}">Mark applied</button>`:""}</td>`;
+  <td>${links(j)} ${j.approved&&!j.applied&&j.pack_files.includes("cv.pdf")?` <button data-a="docs_ok" data-id="${esc(K(j))}">${j.docs_ok?"Undo docs OK":"Docs OK"}</button>`:""}
+  ${j.approved&&!j.applied?` <button data-a="build" data-id="${esc(K(j))}">Rebuild CV</button>`:""}
+  ${j.approved&&!j.applied?` <button data-a="applied" data-id="${esc(K(j))}">Mark applied</button>`:""}</td>`;
   body.appendChild(tr);
-  if(OPEN.has(j.ID)){const d=document.createElement("tr");d.className="detail";
+  if(OPEN.has(K(j))){const d=document.createElement("tr");d.className="detail";
    const sk=(s,c)=>String(s||"").split(/[,;]/).map(x=>x.trim()).filter(Boolean).map(x=>`<span class="${c}">${esc(x)}</span>`).join("");
-   d.innerHTML=`<td></td><td colspan="9"><div>${esc(j["Fit Summary"])}</div><div class="sm" style="margin:6px 0">Matched: ${sk(j["Matched Skills"],"have")||"-"}</div>
+   d.innerHTML=`<td></td><td colspan="10"><div>${esc(j["Fit Summary"])}</div><div class="sm" style="margin:6px 0">Matched: ${sk(j["Matched Skills"],"have")||"-"}</div>
    <div class="sm">Gaps: ${sk(j["Missing Skills"],"gap")||"-"}</div>
    <div class="sm" style="margin-top:6px">${j.Salary?esc(j.Salary)+" · ":""}${j["UK Sponsor"]?"Sponsor: "+esc(j["UK Sponsor"])+" · ":""}${j["Closing Date"]?"Closes "+esc(j["Closing Date"])+" · ":""}
    ${j["Job URL"]?`<a target="_blank" rel="noopener" href="${esc(j["Job URL"])}">Open job posting ↗</a>`:""}</div></td>`;body.appendChild(d)}}
 }
-function ids(){return [...document.querySelectorAll(".sel:checked")].map(x=>+x.value)}
+const K=j=>j.search+"|"+j.ID;
+function ids(){return [...document.querySelectorAll(".sel:checked")].map(x=>x.value)}
 async function act(a,list,extra){if(!list.length){msg("Tick at least one job first.",1);return}
- try{const r=await api("/api/"+a,{ids:list,...extra});
+ try{const by={};for(const k of list){const i=k.lastIndexOf("|");(by[k.slice(0,i)]??=[]).push(+k.slice(i+1))}
+  const r={approved:[],skipped:[],refused:[]};
+  for(const [sr,li] of Object.entries(by)){const x=await api("/api/"+a,{search:sr,ids:li,...extra});for(const f of ["approved","skipped","refused"])r[f]=r[f].concat(x[f]||[])}
   const k=(r.approved||[]).length;const n=a==="approve"?(k?`Approved ${k}; CV packs are being built.`:"Nothing new approved.")+((r.skipped||[]).length?" Skipped: "+r.skipped.map(s=>s.reason).join("; "):""):`${a} done.`;
   msg(n+((r.refused||[]).length?" Refused: "+r.refused.join(", "):""));await load()}catch(e){msg(e.message,1)}}
 $("#bApprove").onclick=()=>act("approve",ids());$("#bWith").onclick=()=>act("withdraw",ids());$("#bSkip").onclick=()=>act("skip",ids());
 $("#bRef").onclick=load;$("#bGaps").onclick=async()=>{const g=$("#gaps");if(g.style.display==="block"){g.style.display="none";return}
  g.textContent="Working…";g.style.display="block";try{g.textContent=(await api("/api/gaps?search="+encodeURIComponent(search))).markdown}catch(e){g.textContent=e.message}};
 $("#all").onchange=e=>document.querySelectorAll(".sel").forEach(c=>c.checked=e.target.checked);
-for(const s of ["#q","#st","#min"])$(s).oninput=render;
+for(const s of ["#q","#st","#min","#lv"])$(s).oninput=render;
 $("#search").onchange=e=>{search=e.target.value;load()};
 document.querySelector("thead").onclick=e=>{const k=e.target.dataset.k;if(!k)return;SORT=[k,SORT[0]===k?-SORT[1]:1];render()};
-$("#rows").onclick=e=>{const t=e.target;if(t.classList.contains("tog")){e.preventDefault();const i=+t.dataset.id;OPEN.has(i)?OPEN.delete(i):OPEN.add(i);render()}
- else if(t.dataset.a){const v=t.dataset.a==="docs_ok"?{value:t.textContent==="Docs OK"}:{};act(t.dataset.a,[+t.dataset.id],v)}};
+$("#rows").onclick=e=>{const t=e.target;if(t.classList.contains("tog")){e.preventDefault();const i=t.dataset.id;OPEN.has(i)?OPEN.delete(i):OPEN.add(i);render()}
+ else if(t.dataset.a){const v=t.dataset.a==="docs_ok"?{value:t.textContent==="Docs OK"}:{};act(t.dataset.a,[t.dataset.id],v)}};
 document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>show(b.dataset.v));
 function show(v){for(const id of ["jobsView","scanView","setupView"])$("#"+id).style.display=id===v?"block":"none";
  document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.v===v));if(v==="setupView")loadSetup();if(v==="jobsView"){loadSearches().then(load)}}
@@ -499,11 +560,11 @@ $("#bKeys").onclick=async()=>{const b={};for(const k of ["GEMINI_API_KEY","REED_
 async function startRun(b){try{await api("/api/run",b);pollJob()}catch(e){$("#log").textContent=e.message}}
 $("#bScan").onclick=()=>startRun({kind:"scan",query:$("#sq").value,level:$("#sl").value,quick:$("#sqk").checked});
 $("#bBoards").onclick=()=>startRun({kind:"boards"});
-async function pollJob(){const j=await api("/api/job_status");const l=$("#log");l.textContent=j.log||"Nothing running.";l.scrollTop=l.scrollHeight;
+async function pollJob(){const j=await api("/api/job_status");const l=$("#log");l.textContent=(j.log||"Nothing running.")+(j.hint?"\n\n>>> "+j.hint:"");l.scrollTop=l.scrollHeight;
  $("#job_badge").textContent=j.running?"⏳ "+j.kind+" running…":(j.kind?(j.rc===0?"✔ "+j.kind+" finished":"✘ "+j.kind+" ended with errors"):"");
  if(j.running)setTimeout(pollJob,1500);else if(j.kind==="scan"&&j.rc===0){$("#job_badge").textContent="✔ scan finished - open 1. Jobs"}}
-$("#bXs").onclick=()=>location="/api/excel?kind=scanned&search="+encodeURIComponent(search);
-$("#bXa").onclick=()=>location="/api/excel?kind=approved&search="+encodeURIComponent(search);
+$("#bXs").onclick=()=>search==="__all__"?msg("Pick one search in the first dropdown to download its Excel.",1):location="/api/excel?kind=scanned&search="+encodeURIComponent(search);
+$("#bXa").onclick=()=>search==="__all__"?msg("Pick one search in the first dropdown to download its Excel.",1):location="/api/excel?kind=approved&search="+encodeURIComponent(search);
 loadSearches().then(load);pollJob();
 </script></body></html>
 """

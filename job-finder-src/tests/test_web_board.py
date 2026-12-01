@@ -65,3 +65,16 @@ def test_setup_endpoints(server, monkeypatch, tmp_path):
         _post(server + "/api/profile", {"text": "[1, 2]"})            # profile must be an object
     with pytest.raises(urllib.error.HTTPError):
         _post(server + "/api/run", {"kind": "scan", "query": ""})     # empty query refused
+
+
+def test_tidy_and_hint_and_bucket():
+    from job_finder.commands import web
+    noisy = ("Saved 3 jobs\nException ignored while calling deallocator <function X.__del__ at 0x1>:\nTraceback (most recent call last):\n"
+             '  File "a.py", line 1, in __del__\nValueError: I/O operation on closed pipe\nDone\n')
+    assert web._tidy(noisy) == "Saved 3 jobs\nDone\n"
+    assert "limit" in web._hint("google.api_core 429 RESOURCE_EXHAUSTED quota")
+    assert web._hint("all fine") == ""
+    assert web._bucket("ai-security-ab12-intern", {}) == "Entry level"
+    assert web._bucket("ai-security-ab12-graduate", {}) == "Entry level"
+    assert web._bucket("ai-security-ab12-experienced", {}) == "Experienced"
+    assert web._bucket("main", {"Level": "junior"}) == "Entry level"
