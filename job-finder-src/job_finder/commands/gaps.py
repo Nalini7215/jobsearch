@@ -19,6 +19,16 @@ def _profile_units():
         return None
 
 
+def _profile_matcher():
+    """Built-in synonyms plus the profile's own `synonyms` / `implies`."""
+    try:
+        from backend.job_finder_mcp.tools.profile_tools import load_profile_data
+        from backend.services.synonyms import Matcher
+        return Matcher.from_candidate((load_profile_data() or {}).get("candidate") or {})
+    except Exception:
+        return None
+
+
 def run(args: argparse.Namespace):
     from backend.services import gap_report, searches
     from backend.services.excel_tracker import ExcelTracker
@@ -37,7 +47,7 @@ def run(args: argparse.Namespace):
     for s in chosen:
         rows += ExcelTracker(s.scanned).rows()
     statuses = None if args.status == "all" else [x.strip() for x in args.status.split(",") if x.strip()]
-    report = gap_report.aggregate(rows, evidence_units=_profile_units(), statuses=statuses)
+    report = gap_report.aggregate(rows, evidence_units=_profile_units(), statuses=statuses, matcher=_profile_matcher())
     name = "all searches" if args.all else chosen[0].name
 
     if args.json:

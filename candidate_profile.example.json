@@ -18,6 +18,27 @@
     "disability_status": "No",
     "portals_password": "",
     "experience_summary": "Replace with 2-3 sentences about you, built only from facts in your experience below. If it contains a number (for example a result), tailored CVs will keep it.",
+    "summaries": [
+      {
+        "name": "backend",
+        "for": [
+          "backend",
+          "platform engineer",
+          "distributed systems"
+        ],
+        "text": "Replace with a summary for backend roles, built only from facts below. Keep a number if you have one."
+      },
+      {
+        "name": "ai engineer",
+        "for": [
+          "ai engineer",
+          "llm engineer",
+          "applied ai",
+          "genai"
+        ],
+        "text": "Replace with a summary for AI roles, built only from facts below."
+      }
+    ],
     "education": [
       {
         "institution": "University of Cambridge",
@@ -95,6 +116,20 @@
         "Redis",
         "Kafka"
       ]
+    },
+    "cv_settings": {
+      "pages": 1
+    },
+    "synonyms": [
+      [
+        "low-latency",
+        "high-performance"
+      ]
+    ],
+    "implies": {
+      "Kafka": [
+        "event streaming"
+      ]
     }
   },
   "search_preferences": {
@@ -109,13 +144,6 @@
     "timeframe": "1w",
     "seniority": [
       "Intern"
-    ],
-    "platforms": [
-      "Ashby",
-      "Greenhouse",
-      "Lever",
-      "LinkedIn",
-      "Indeed"
     ],
     "skip_portals": [
       "targetjobs"
@@ -146,5 +174,5 @@
       }
     ]
   },
-  "_README": "Copy of this file is candidate_profile.json (made by setup.sh). Replace EVERY value with your own. topics + level are the defaults for a bare `./jf scan`. Never commit candidate_profile.json: it holds personal details."
+  "_README": "Copy of this file is candidate_profile.json (made by setup.sh). Replace EVERY value with your own. topics + level are the defaults for a bare `./jf scan`. Optional: `summaries` (one per kind of role; the best fit for each job is used), `cv_settings.pages` (1 or 2), `synonyms` / `implies` (extra wordings that count as the same skill). Never commit candidate_profile.json: it holds personal details."
 }

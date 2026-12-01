@@ -10,6 +10,7 @@ Based on [AgenticQuantF](https://github.com/lokesMCI/AgenticQuantF) (MIT), which
 |---|---|
 | **CV tailored to the JD, balanced across sections** | Job keywords are typed (technical / soft / domain, must / nice). Every keyword your profile evidences is made visible where it belongs: shown in an experience or project bullet, and technical/domain ones also in Skills. Left-out evidence is brought back automatically. Soft skills are shown in bullets (never stuffed into Skills) and only where that role evidences them. Up to 6 verified rewordings, including project bullets. |
 | **JD match score and gaps for every CV** | `cv_changes.md` shows the JD match of the tailored CV, the best your evidence allows, a per-keyword table (Summary / Experience / Projects / Skills), the technical vs soft balance, and what only you can fix. The score is also in `REVIEW.md`, the **CV Match %** column and the `approve` / `prepare` tables. |
+| **Synonyms, per-role summaries, 2-page CVs** | "Red teaming" counts as "adversarial testing" (and the job's own wording is added to Skills so an ATS finds it). One profile can carry a summary per kind of role; the best fit for each job is used. `cv_settings.pages: 2` for two-page CVs. |
 | **Cross-job gap report** | `./jf gaps` ranks the skills you are missing across all jobs in a search, highlights *near misses* (jobs you would otherwise fit) and flags gaps your profile already shows. |
 
 See [What's different from AgenticQuantF](#whats-different-from-agenticquantf) at the end for the details.
@@ -69,6 +70,19 @@ Then fill in the two private files that `setup.sh` created (both are git-ignored
      ```
      `soft_skills` is **evidence only**: it is never printed on the CV, but it allows a reworded bullet *in that role* to name the soft skill, and the fit scorer sees it.
    * Projects can have a list of bullets in `description`, so they can be selected and reworded like experience.
+   * **Applying to more than one kind of role?** Keep ONE profile with all your bullets (tailoring picks per job) and add a summary per kind of role. The summary whose `for` phrases best match the job title (3 points) and description (1 point) is used; `experience_summary` is the fallback:
+     ```json
+     "summaries": [
+       { "name": "ai security", "for": ["security", "red team", "governance"], "text": "..." },
+       { "name": "ai engineer", "for": ["ai engineer", "llm engineer", "applied ai"], "text": "..." }
+     ]
+     ```
+   * **Two-page CV:** `"cv_settings": { "pages": 2 }` (default 1). Two pages allow up to 24 bullets, 7 projects, 40 skills and 8 rewordings, and the PDF is only tightened until it fits two pages.
+   * **Same skill, different words:** built-in synonyms already treat "red teaming" = "adversarial testing", "LLM" = "large language model", "threat-modelled" = "threat modelling", UK/US spelling and hyphens as the same. Add your own two-way `synonyms` and one-way `implies` (a specific tool proves the general skill, never the reverse):
+     ```json
+     "synonyms": [["model risk", "AI model risk management"]],
+     "implies":  { "Splunk": ["SIEM"] }
+     ```
 
 ```bash
 ./jf doctor                 # health check: every line should say ok (warn lines are optional)
@@ -321,13 +335,13 @@ The model never writes a free-form CV. It returns a **plan over your existing ma
 * roles, companies, dates and degrees are copied untouched; every role keeps at least one bullet,
 * a summary or reworded bullet may only use **numbers and tool names that already exist in your profile**, must keep the original's numbers/headline proof, may only use **words your profile already uses**, and may not contain marketing filler ("passionate", "highly motivated"…) or **job keywords you have no evidence for**,
 * a reworded bullet may only introduce a **soft skill that its own role/project shows** (in its bullets or its `soft_skills` list),
-* a keyword counts as evidenced only if **one line** of your profile shows it (words scattered across the profile do not count),
+* a keyword counts as evidenced only if **one line** of your profile shows it (words scattered across the profile do not count); spelling variants, curated synonyms and one-way implications count (see `backend/services/synonyms.py`),
 * if the first plan has problems the model is told exactly what was wrong and gets **one** retry; what still fails is dropped and your original wording stays.
 
 Then a **balancing pass** (plain code, no LLM) makes every evidenced keyword visible where recruiters and ATS parsers look, must-haves first:
 
 1. a keyword shown only in a bullet or project the plan left out brings it back; when the page is full it replaces a kept bullet that shows **no** job keyword (never a role's only bullet),
-2. evidenced **technical / domain** keywords are added to Skills and the job's skills move to the front,
+2. evidenced **technical / domain** keywords are added to Skills and the job's skills move to the front; when your profile shows a skill only under another name, the job's own wording is added to Skills (the change log says which wording of yours proves it),
 3. **soft** skills are never put in Skills; if one is evidenced but no bullet shows it, you get a suggestion to reword a bullet in that role yourself.
 
 **JD match score:** each keyword earns full credit when shown in an experience or project bullet, 60% when only listed (Skills or summary), nothing when missing; must-haves weigh 3×. `cv_changes.md` reports the score of this CV, of your full untrimmed profile, and the **maximum your evidence allows**. The difference between the score and the maximum is evidence you have but the CV does not show. The difference between the maximum and 100% is real gaps, which you can only close by gaining the skill or adding experience you forgot.
@@ -382,7 +396,8 @@ Then a **balancing pass** (plain code, no LLM) makes every evidenced keyword vis
 .venv/bin/python -m pytest job-finder-src/tests/test_excel_tracker.py job-finder-src/tests/test_approval.py \
   job-finder-src/tests/test_scan_apply_flow.py job-finder-src/tests/test_role_spec.py job-finder-src/tests/test_fit_scorer.py \
   job-finder-src/tests/test_resume_audit.py job-finder-src/tests/test_cv_tailor.py job-finder-src/tests/test_application_pack.py \
-  job-finder-src/tests/test_cv_balance.py job-finder-src/tests/test_gap_report.py job-finder-src/tests/test_searches.py
+  job-finder-src/tests/test_cv_balance.py job-finder-src/tests/test_gap_report.py job-finder-src/tests/test_searches.py \
+  job-finder-src/tests/test_synonyms_summaries_pages.py
 ```
 These tests are offline (the LLM, job boards and browser agent are mocked; one test renders a real PDF with Chromium and skips if it is unavailable). Other test files in `job-finder-src/tests/` come from the upstream project and need network access and API keys.
 
@@ -392,10 +407,12 @@ Key modules (all under `job-finder-src/`): `backend/services/` · `role_spec.py`
 
 * `backend/services/cv_tailor.py`: typed keywords; one-line evidence rule; up to 6 verified rewordings, including project bullets; soft-skill rule; balancing pass; coverage table and JD match score (before / after / maximum); richer `cv_changes.md`.
 * Optional `soft_skills` on roles and projects in `candidate_profile.json` (evidence only, never printed; also shown to the fit scorer).
-* `backend/services/gap_report.py` + `./jf gaps`: cross-job gap report.
+* `backend/services/gap_report.py` + `./jf gaps`: cross-job gap report (synonyms are merged into one gap).
+* `backend/services/synonyms.py`: spelling variants, two-way synonyms and one-way implications, extendable from the profile (`synonyms`, `implies`).
+* Per-role `summaries` and `cv_settings.pages` (1 or 2) in `candidate_profile.json`.
 * `REVIEW.md`, `manifest.json` (`jd_match`), the new **CV Match %** Excel column and the `approve` / `prepare` tables show the JD match.
 * The approve-first flow is unchanged: `scan` never applies, `apply` needs **Approve = Yes**, a signed-off pack (**Docs OK = Yes**) and a y/N confirmation. The inherited `job-finder-scanner`, `targetjobs --auto-apply` and `jobserve --auto-apply` commands still exist from upstream; do not use them if you want every application approved.
-* Tests: `tests/test_cv_balance.py`, `tests/test_gap_report.py` (offline).
+* Tests: `tests/test_cv_balance.py`, `tests/test_gap_report.py`, `tests/test_synonyms_summaries_pages.py` (offline).
 
 ## License
 

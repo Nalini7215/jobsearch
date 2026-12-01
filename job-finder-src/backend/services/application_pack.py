@@ -46,6 +46,7 @@ class PackResult:
     cover_letter: str                   # "Yes" | "No" | "Failed"
     warnings: List[str] = field(default_factory=list)
     cv_match: Optional[int] = None      # JD match % of the tailored CV (None when not tailored this run)
+    max_pages: int = 1                  # cv_settings.pages from the profile
     cv_match_ceiling: Optional[int] = None
 
 
@@ -141,14 +142,14 @@ _COMPACT_STEPS = (
 )
 
 
-def render_cv_pdf(html_text: str, path: str) -> bool:
-    """Render the CV, tightening the layout step by step until it is a single page. False only if rendering itself fails."""
+def render_cv_pdf(html_text: str, path: str, max_pages: int = 1) -> bool:
+    """Render the CV, tightening the layout step by step until it fits `max_pages`. False only if rendering itself fails."""
     for css in _COMPACT_STEPS:
         page_html = html_text.replace("</style>", css + "</style>", 1) if css else html_text
         if not _render_pdf(page_html, path):
             return False
         pages = pdf_facts(path).get("pages")
-        if pages in (None, 1):
+        if pages is None or pages <= max_pages:
             return True
     return True
 
@@ -221,8 +222,10 @@ def _review_md(row: Dict[str, Any], res: "PackResult", tailored: Optional[cv_tai
     steps += [f"{n}. When you are happy:  `./jf review --ok {ID}`  (or set **Docs OK = Yes** in approved_jobs.xlsx).",
               f"{n + 1}. Then `./jf apply --dry-run --ids {ID}` to preview the form, and `./jf apply --submit --ids {ID}` to send."]
     flags = list(res.warnings)
-    if pdf.get("pages") and pdf["pages"] > 1:
-        flags.append(f"cv.pdf is {pdf['pages']} pages; one page reads best. Trim bullets in cv.json.")
+    max_pages = (tailored.scores.get("pages") if tailored and tailored.scores else None) or res.max_pages
+    if pdf.get("pages") and pdf["pages"] > max_pages:
+        flags.append(f"cv.pdf is {pdf['pages']} pages (your setting: {max_pages}). Trim bullets in cv.json, "
+                     "or set cv_settings.pages in candidate_profile.json.")
     if pdf.get("text_chars") is not None and pdf["text_chars"] < 300:
         flags.append("cv.pdf has very little extractable text; an ATS may not read it.")
     return "\n".join([f"# Review before applying: {row.get('Job Role')} at {row.get('Company')}", "",
@@ -285,6 +288,7 @@ def build_pack(row: Dict[str, Any], candidate: dict, jd_text: str, *, level: Opt
     if cover_letter not in COVER_MODES:
         raise ValueError(f"cover_letter must be one of {COVER_MODES}")
     title, company = str(row.get("Job Role") or "Role"), str(row.get("Company") or "Company")
+    pages = cv_tailor.cv_pages(candidate)
     folder = pack_folder_for(row, base_dir)
     os.makedirs(folder, exist_ok=True)
     warnings: List[str] = []
@@ -310,21 +314,21 @@ def build_pack(row: Dict[str, Any], candidate: dict, jd_text: str, *, level: Opt
     if os.path.isfile(cv_path) and not redo:
         cv = json.load(open(cv_path, encoding="utf-8"))                     # keep the user's edits
     else:
-        master = cv_tailor.master_cv_from_profile(candidate)
+        master = cv_tailor.master_cv_from_profile(candidate, title, jd_text)     # picks the summary that fits this job
         try:
-            tailored = cv_tailor.tailor_cv(master, jd_text, title, company, level, llm=llm)
+            tailored = cv_tailor.tailor_cv(master, jd_text, title, company, level, llm=llm, pages=pages)
             cv = tailored.cv
             _write(os.path.join(folder, "cv_changes.md"), cv_tailor.render_changes_md(tailored, title, company))
         except cv_tailor.TailorUnavailable as e:
-            cv = master
-            tailored = cv_tailor.TailoredCV(cv=master, tailored=False, warnings=[str(e)])
+            cv = cv_tailor.printable(master)
+            tailored = cv_tailor.TailoredCV(cv=cv, tailored=False, warnings=[str(e)])
             warnings.append(f"CV not tailored ({e}); using your profile as-is.")
             _write(os.path.join(folder, "cv_changes.md"), f"# CV not tailored\n\n{e}\n\nThe CV is your profile exactly as saved.\n")
         _write(cv_path, json.dumps(cv, indent=2, ensure_ascii=False))
     cv_html = render_cv_html(cv)
     _write(os.path.join(folder, "cv.html"), cv_html)
     cv_pdf = os.path.join(folder, "cv.pdf")
-    ok = render_cv_pdf(cv_html, cv_pdf)
+    ok = render_cv_pdf(cv_html, cv_pdf, max_pages=pages)
     if not ok:
         warnings.append("cv.pdf could not be rendered (is Playwright Chromium installed? `playwright install chromium`).")
     facts = pdf_facts(cv_pdf) if ok else {}
@@ -374,7 +378,7 @@ def build_pack(row: Dict[str, Any], candidate: dict, jd_text: str, *, level: Opt
     sc = (tailored.scores if tailored and tailored.tailored else None) or {}
     res = PackResult(folder=folder, status=status, cv_tailored=bool(tailored and tailored.tailored) or (tailored is None and os.path.isfile(os.path.join(folder, "cv_changes.md"))),
                      cv_pdf=cv_pdf if ok else None, cover_letter=cl_status, warnings=warnings,
-                     cv_match=sc.get("after"), cv_match_ceiling=sc.get("ceiling"))
+                     cv_match=sc.get("after"), cv_match_ceiling=sc.get("ceiling"), max_pages=pages)
     _write(os.path.join(folder, "REVIEW.md"), _review_md(row, res, tailored, cl_status, cl_warn, facts))
     _write(os.path.join(folder, "manifest.json"), json.dumps({
         "id": row.get("ID"), "company": company, "role": title, "url": row.get("Job URL"),

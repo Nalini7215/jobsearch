@@ -40,7 +40,7 @@ def test_counts_near_misses_partials_and_unscored_rows():
     assert top.companies == ["Acme", "Beta", "Gamma"] and top.label == "Kubernetes"      # the skill, as postings spell it
     gov = next(g for g in rep["gaps"] if g.key == "ai governance frameworks")
     assert gov.missing == 2 and gov.near_miss == 2
-    tm = next(g for g in rep["gaps"] if g.key == "threat modelling")
+    tm = next(g for g in rep["gaps"] if g.label.lower() == "threat modelling")
     assert tm.partial == 2 and tm.missing == 0
     assert [g.key for g in rep["gaps"]].index("go") > [g.key for g in rep["gaps"]].index("ai governance frameworks")
 

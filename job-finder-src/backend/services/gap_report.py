@@ -109,8 +109,11 @@ def _taxonomy(text: str) -> List[str]:
 
 
 def aggregate(rows: Iterable[Dict[str, Any]], evidence_units: Optional[List[str]] = None,
-              statuses: Optional[Iterable[str]] = None) -> Dict[str, Any]:
-    """Aggregate gaps over tracker rows. `evidence_units` (lines of your profile) marks gaps your profile now shows."""
+              statuses: Optional[Iterable[str]] = None, matcher: Optional[Any] = None) -> Dict[str, Any]:
+    """Aggregate gaps over tracker rows. `evidence_units` (lines of your profile) marks gaps your profile now shows.
+    Synonyms ("LLMs" / "large language models") are counted as one gap; `matcher` adds your profile's own synonyms."""
+    from .synonyms import DEFAULT
+    mt = matcher or DEFAULT
     want = {s.lower() for s in statuses} if statuses else None
     gaps: Dict[str, Gap] = {}
     tools: Dict[str, Gap] = {}
@@ -144,11 +147,14 @@ def aggregate(rows: Iterable[Dict[str, Any]], evidence_units: Optional[List[str]
         seen_g, seen_t = set(), set()
         for kind, items in (("missing", missing), ("partial", partial)):
             for raw in items:
-                key = normalize_label(raw)
-                if not key or (key, kind) in seen_g:
+                label_key = normalize_label(raw)
+                if not label_key:
+                    continue
+                key = mt.canonical(label_key)
+                if (key, kind) in seen_g:
                     continue
                 seen_g.add((key, kind))
-                labels[key][raw.strip()] += 1
+                labels[key][display_label(label_key, Counter({raw.strip(): 1}))] += 1
                 raw_all[raw.strip()] += 1
                 _bump(gaps, key, raw.strip(), kind, ats, company)
                 for tool in _taxonomy(raw):
@@ -158,14 +164,12 @@ def aggregate(rows: Iterable[Dict[str, Any]], evidence_units: Optional[List[str]
                     _bump(tools, tool.lower(), tool, kind, ats, company)
 
     for key, g in gaps.items():                       # display the skill itself, cased as the postings write it
-        g.label = display_label(key, labels[key])
+        g.label = sorted(labels[key].items(), key=lambda kv: (-kv[1], kv[0].islower(), len(kv[0]), kv[0]))[0][0]
     for key, g in tools.items():
         g.label = display_label(key, raw_all)
     if evidence_units is not None:
-        from .resume_audit import _mentions
-        low = [u.lower() for u in evidence_units]
         for g in list(gaps.values()) + list(tools.values()):
-            g.in_profile = any(_mentions(u, g.key) for u in low)
+            g.in_profile = any(mt.mentions(u, g.label) or mt.mentions(u, g.key) for u in evidence_units)
 
     order = lambda g: (-g.weight, -g.near_miss, g.label.lower())   # noqa: E731
     return {"jobs": total, "scored": scored, "scored_by": dict(by_engine),
