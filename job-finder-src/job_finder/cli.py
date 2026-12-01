@@ -167,6 +167,10 @@ def _main():
         from job_finder.commands.open_files import run as _run
         _run(args)
 
+    elif args.subcommand == "web":
+        from job_finder.commands.web import run as _run
+        _run(args)
+
     elif args.subcommand == "server":
         from job_finder.commands.server import run as _run
         _run(args)

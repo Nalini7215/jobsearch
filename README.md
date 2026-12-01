@@ -37,6 +37,25 @@ scan  ──►  scanned_jobs.xlsx  ──►  (you tick Approve)  ──►  ap
 
 ---
 
+## Local web page and Windows (no Excel, no `./jf` needed)
+
+`job-finder web` opens a small page at http://127.0.0.1:8765: jobs with ATS % and CV match, matched skills and gaps,
+an **Approve** button (builds the tailored CV), links to `cv.pdf` / `REVIEW.md` / `cv_changes.md`, **Docs OK**,
+**Mark applied** and a **Gap report** button. It has no login and listens on this computer only. It never submits
+an application: you apply yourself on the company's site. It reads and writes the same Excel files as the commands.
+
+On Windows PowerShell, `./jf` does not work (it is a bash script). Use the installed command instead:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e .\job-finder-src
+playwright install chromium            # needed once, to create cv.pdf
+$env:JOB_FINDER_ROOT = (Get-Location).Path
+job-finder scan ai security engineer
+job-finder web
+```
+
 ## 1. Requirements
 
 | | |

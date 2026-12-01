@@ -165,6 +165,10 @@ def build_parser(version: str) -> argparse.ArgumentParser:
     server_parser.add_argument("--port", type=int, default=8000, help="Port to listen on (default: 8000)")
     server_parser.add_argument("--host", type=str, default="0.0.0.0", help="Host address (default: 0.0.0.0)")
 
+    web_parser = subparsers.add_parser("web", help="Local approve-first job board in your browser (no login, this computer only)")
+    web_parser.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
+    web_parser.add_argument("--no-browser", action="store_true", help="Don't open the browser automatically")
+
     # 4. MCP subcommand
     subparsers.add_parser(
         "mcp",
