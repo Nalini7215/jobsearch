@@ -51,3 +51,17 @@ def test_guards(server):
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req)
     assert e.value.code == 403
+
+
+def test_setup_endpoints(server, monkeypatch, tmp_path):
+    from job_finder.commands import web
+    monkeypatch.setattr(web, "_workspace", lambda: str(tmp_path))
+    r = _post(server + "/api/keys", {"REED_API_KEY": "abc", "GEMINI_API_KEY": ""})
+    assert r["saved"] == ["REED_API_KEY"]
+    assert "REED_API_KEY=abc" in (tmp_path / ".env").read_text()
+    st = json.load(urllib.request.urlopen(server + "/api/status"))
+    assert st["keys"]["REED_API_KEY"] is True and "abc" not in json.dumps(st)
+    with pytest.raises(urllib.error.HTTPError):
+        _post(server + "/api/profile", {"text": "[1, 2]"})            # profile must be an object
+    with pytest.raises(urllib.error.HTTPError):
+        _post(server + "/api/run", {"kind": "scan", "query": ""})     # empty query refused

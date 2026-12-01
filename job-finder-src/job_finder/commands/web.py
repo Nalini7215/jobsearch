@@ -150,6 +150,118 @@ def api_action(action, body):
     raise ValueError("unknown action")
 
 
+KEYS = ["GEMINI_API_KEY", "REED_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY"]
+_JOB: dict = {"kind": "", "running": False, "log": "", "rc": None}
+_JOB_LOCK = threading.Lock()
+
+
+def _workspace():
+    from backend.config.constants import resolve_workspace_root
+    return resolve_workspace_root()
+
+
+def _profile_path():
+    from backend.job_finder_mcp.tools.profile_tools import get_profile_config_path
+    return get_profile_config_path()
+
+
+def api_status():
+    from backend.services import searches
+    path = _profile_path()
+    prof = {}
+    if os.path.isfile(path):
+        try:
+            prof = json.load(open(path, encoding="utf-8"))
+        except Exception:
+            prof = {"_error": True}
+    cand = prof.get("candidate", prof) if isinstance(prof, dict) else {}
+    idx = os.path.join(_workspace(), "data", "board_index.db")
+    return {
+        "profile_found": os.path.isfile(path) and "candidate_profile.json" in os.path.basename(path) and "example" not in path,
+        "profile_path": path,
+        "profile_name": cand.get("full_name") or cand.get("name") or "",
+        "keys": {k: bool(os.getenv(k)) for k in KEYS},
+        "board_index": os.path.isfile(idx),
+        "searches": [s.name for s in searches.list_searches() if s.exists],
+        "workspace": _workspace(),
+    }
+
+
+def api_profile_get():
+    path = _profile_path()
+    return {"path": path, "text": open(path, encoding="utf-8").read() if os.path.isfile(path) else ""}
+
+
+def api_profile_save(body):
+    data = json.loads(body.get("text") or "")
+    if not isinstance(data, dict):
+        raise ValueError("The profile must be a JSON object { ... }")
+    from backend.job_finder_mcp.tools.profile_tools import save_profile_data
+    return {"saved": save_profile_data(data)}
+
+
+def api_keys_save(body):
+    """Write the keys the user typed into .env (blank = leave as is). Values are never sent back to the page."""
+    path = os.path.join(_workspace(), ".env")
+    lines = open(path, encoding="utf-8").read().splitlines() if os.path.isfile(path) else []
+    changed = []
+    for k in KEYS:
+        v = str(body.get(k) or "").strip()
+        if not v or any(c in v for c in "\r\n\"'"):
+            continue
+        lines = [ln for ln in lines if not ln.startswith(k + "=")] + [f"{k}={v}"]
+        os.environ[k] = v
+        changed.append(k)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return {"saved": changed}
+
+
+def api_run(body):
+    """Run `scan ...` or `boards refresh` as a child process and keep its output for the page to show."""
+    import shlex
+    import subprocess
+    import sys
+    kind = body.get("kind")
+    with _JOB_LOCK:
+        if _JOB["running"]:
+            raise ValueError("Something is already running. Wait for it to finish.")
+        if kind == "scan":
+            words = shlex.split(str(body.get("query") or "").strip())
+            if not words:
+                raise ValueError("Type what to look for, e.g. ai security engineer")
+            cmd = ["scan", *words]
+            if body.get("quick"):
+                cmd.append("--no-ai-score")
+            if body.get("level") in ("all", "intern", "graduate", "experienced"):
+                cmd += ["--level", body["level"]]
+        elif kind == "boards":
+            cmd = ["boards", "refresh"]
+        else:
+            raise ValueError("unknown job")
+        _JOB.update(kind=kind, running=True, log="$ job-finder " + " ".join(cmd) + "\n", rc=None)
+
+    def work():
+        try:
+            env = dict(os.environ, JOB_FINDER_ROOT=_workspace(), JOB_FINDER_NO_UPDATE_CHECK="1", PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+            p = subprocess.Popen([sys.executable, "-m", "job_finder.cli", *cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, env=env, text=True, encoding="utf-8", errors="replace")
+            for line in p.stdout:
+                with _JOB_LOCK:
+                    _JOB["log"] = (_JOB["log"] + line)[-20000:]
+            p.wait()
+            rc = p.returncode
+        except Exception as e:
+            rc = -1
+            with _JOB_LOCK:
+                _JOB["log"] += f"\n{type(e).__name__}: {e}\n"
+        with _JOB_LOCK:
+            _JOB.update(running=False, rc=rc)
+
+    threading.Thread(target=work, daemon=True).start()
+    return {"started": kind}
+
+
 def api_gaps(name):
     from job_finder.commands import gaps
     s = _search(name)
@@ -190,10 +302,33 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/":
                 return self._send(200, PAGE, "text/html; charset=utf-8")
+            if u.path == "/favicon.ico":
+                return self._send(204, b"", "image/x-icon")
             if u.path == "/api/searches":
                 return self._send(200, api_searches())
             if u.path == "/api/jobs":
                 return self._send(200, api_jobs(q.get("search")))
+            if u.path == "/api/status":
+                return self._send(200, api_status())
+            if u.path == "/api/profile":
+                return self._send(200, api_profile_get())
+            if u.path == "/api/job_status":
+                with _JOB_LOCK:
+                    return self._send(200, dict(_JOB))
+            if u.path == "/api/excel":
+                sr = _search(q.get("search"))
+                path = sr.approved if q.get("kind") == "approved" else sr.scanned
+                if not os.path.isfile(path):
+                    return self._send(404, {"error": "no file yet"})
+                with open(path, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                self.send_header("Content-Disposition", f'attachment; filename="{os.path.basename(path)}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if u.path == "/api/gaps":
                 return self._send(200, api_gaps(q.get("search")))
             if u.path.startswith("/pack/"):
@@ -222,6 +357,12 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n) or b"{}")
             action = urlparse(self.path).path.rsplit("/", 1)[-1]
+            if action == "profile":
+                return self._send(200, api_profile_save(body))
+            if action == "keys":
+                return self._send(200, api_keys_save(body))
+            if action == "run":
+                return self._send(200, api_run(body))
             return self._send(200, api_action(action, body))
         except Exception as e:
             return self._send(500, {"error": f"{type(e).__name__}: {e}"})
@@ -255,20 +396,41 @@ th{background:var(--bg);cursor:pointer;position:sticky;top:53px;white-space:nowr
 .detail td{background:var(--bg)}.gap{display:inline-block;margin:2px;padding:1px 7px;border-radius:10px;background:#ffebe9;color:var(--bad);font-size:12px}
 .have{display:inline-block;margin:2px;padding:1px 7px;border-radius:10px;background:#dafbe1;color:var(--ok);font-size:12px}
 #msg{padding:8px 16px;background:#ddf4ff;display:none}#gaps{padding:16px;white-space:pre-wrap;font:13px ui-monospace,Consolas,monospace;display:none;border-bottom:1px solid var(--b)}
-a{color:var(--ac);text-decoration:none}a:hover{text-decoration:underline}.sm{font-size:12px;color:#57606a}
+a{color:var(--ac);text-decoration:none}a:hover{text-decoration:underline}.sm{font-size:12px;color:#57606a}nav{display:flex;gap:8px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--b);background:var(--bg)}
+.tab.on{background:var(--ac);color:#fff;border-color:var(--ac)}.row{display:flex;gap:8px;align-items:center;margin:4px 0}.row label{width:150px}h3{margin:18px 0 4px}
+.ok{color:var(--ok)}.no{color:var(--bad)}
 </style></head><body>
-<header><h1>Job board</h1>
+<nav><h1>Job board</h1><button class="tab on" data-v="jobsView">1. Jobs</button><button class="tab" data-v="scanView">2. Scan for jobs</button><button class="tab" data-v="setupView">3. Setup (profile &amp; keys)</button><span class="sm" id="job_badge"></span></nav>
+<section id="setupView" style="display:none;padding:16px;max-width:980px">
+<h2>Setup</h2><div id="checks" class="sm" style="line-height:1.9"></div>
+<h3>Your profile (candidate_profile.json)</h3>
+<p class="sm">Upload your profile file, or edit it here and press Save. This is what jobs are scored against and what CVs are tailored from.</p>
+<input type="file" id="pfile" accept=".json,application/json"> <button class="p" id="bPSave">Save profile</button> <span id="pmsg" class="sm"></span>
+<textarea id="ptext" style="width:100%;height:300px;font:12px ui-monospace,Consolas,monospace;margin-top:8px" spellcheck="false"></textarea>
+<h3>Keys</h3><p class="sm">Saved to the <code>.env</code> file next to your profile. They are never shown again; leave a box empty to keep what you have.
+Gemini is needed for AI scoring and CV tailoring (free key from Google AI Studio). Reed / Adzuna are optional extra job sources.</p>
+<div id="keys"></div><button class="p" id="bKeys">Save keys</button> <span id="kmsg" class="sm"></span></section>
+<section id="scanView" style="display:none;padding:16px;max-width:980px">
+<h2>Scan for jobs</h2><p class="sm">Type what you want in plain words. The scan searches the company boards, LinkedIn, Indeed, Reed etc., scores every job against your profile, and
+saves them to the sheet. Nothing is applied. When it finishes, go to <b>1. Jobs</b>.</p>
+<input id="sq" placeholder="e.g. ai security engineer" size="38"> <select id="sl"><option value="all">any level</option><option>graduate</option><option>experienced</option><option>intern</option></select>
+<label class="sm"><input type="checkbox" id="sqk"> quick (no AI scoring)</label> <button class="p" id="bScan">Scan</button>
+<button id="bBoards">Refresh company-board index (weekly)</button>
+<pre id="log" style="background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;max-height:420px;overflow:auto;margin-top:12px;white-space:pre-wrap">Nothing running.</pre></section>
+<div id="jobsView"><header>
 <select id="search"></select>
 <input id="q" placeholder="filter text" size="18"><select id="st"><option value="">All</option><option>New</option><option>Approved</option><option>Applied</option><option>Skipped</option></select>
 <label class="sm">min ATS <input id="min" type="number" value="0" style="width:60px"></label>
 <span style="flex:1"></span>
 <button class="p" id="bApprove">Approve selected</button>
-<button id="bWith">Withdraw</button><button id="bSkip">Skip</button><button id="bGaps">Gap report</button><button id="bRef">Refresh</button></header>
+<button id="bWith">Withdraw</button><button id="bSkip">Skip</button><button id="bGaps">Gap report</button><button id="bRef">Refresh</button>
+<button id="bXs">Download Excel</button><button id="bXa">Approved Excel</button></header>
 <div id="msg"></div><div class="sm" id="pdfnote" style="padding:0 16px"></div><div id="gaps"></div>
 <table><thead><tr><th><input type="checkbox" id="all"></th>
 <th data-k="ID">ID</th><th data-k="Company">Company</th><th data-k="Job Role">Role</th><th data-k="Location">Location</th>
 <th data-k="Platform">Source</th><th data-k="ATS %">ATS %</th><th data-k="cv_match">CV match</th><th data-k="Status">Status</th><th>Files / actions</th></tr></thead>
 <tbody id="rows"></tbody></table>
+<div id="empty" class="sm" style="padding:24px;display:none">No jobs yet. Go to <b>2. Scan for jobs</b> (and check <b>3. Setup</b> first).</div></div>
 <script>
 let JOBS=[],SORT=["ATS %",-1],OPEN=new Set(),search="";
 const $=s=>document.querySelector(s);
@@ -288,7 +450,7 @@ function visible(){const q=$("#q").value.toLowerCase(),st=$("#st").value,mn=+$("
 function links(j){let h=j.pack_files.map(f=>`<a target="_blank" href="/pack/${j.ID}/${encodeURIComponent(f)}?search=${encodeURIComponent(search)}">${esc(f)}</a>`).join(" · ");
  if(j.build!=="building"&&j.approved&&!j.applied&&j.pack_files.includes("cv.html")&&!j.pack_files.includes("cv.pdf"))h+=' <span class="gap" title="Run once:  playwright install chromium   then press Rebuild CV">cv.pdf not made yet - see note below</span>';
  if(j.build==="building")h+=' <span class="pill">building CV…</span>';else if(j.build.startsWith("error"))h+=` <span class="gap">${esc(j.build)}</span>`;return h}
-function render(){const body=$("#rows");body.innerHTML="";
+function render(){const body=$("#rows");body.innerHTML="";$("#empty").style.display=JOBS.length?"none":"block";
  $("#pdfnote").textContent=JOBS.some(j=>j.approved&&!j.applied&&j.pack_files.includes("cv.html")&&!j.pack_files.includes("cv.pdf"))?"cv.pdf could not be created. Run this once in PowerShell:  playwright install chromium  - then press Rebuild CV. (You can open cv.html meanwhile.)":"";
  for(const j of visible()){const tr=document.createElement("tr");tr.className="job";
   const st=j.applied?"Applied":j.approved?"Approved":j.Status||"New";
@@ -309,7 +471,7 @@ function render(){const body=$("#rows");body.innerHTML="";
 function ids(){return [...document.querySelectorAll(".sel:checked")].map(x=>+x.value)}
 async function act(a,list,extra){if(!list.length){msg("Tick at least one job first.",1);return}
  try{const r=await api("/api/"+a,{ids:list,...extra});
-  const n=a==="approve"?`Approved ${(r.approved||[]).length}; CV packs are being built.${(r.skipped||[]).length?" Skipped: "+r.skipped.map(s=>s.reason).join("; "):""}`:`${a} done.`;
+  const k=(r.approved||[]).length;const n=a==="approve"?(k?`Approved ${k}; CV packs are being built.`:"Nothing new approved.")+((r.skipped||[]).length?" Skipped: "+r.skipped.map(s=>s.reason).join("; "):""):`${a} done.`;
   msg(n+((r.refused||[]).length?" Refused: "+r.refused.join(", "):""));await load()}catch(e){msg(e.message,1)}}
 $("#bApprove").onclick=()=>act("approve",ids());$("#bWith").onclick=()=>act("withdraw",ids());$("#bSkip").onclick=()=>act("skip",ids());
 $("#bRef").onclick=load;$("#bGaps").onclick=async()=>{const g=$("#gaps");if(g.style.display==="block"){g.style.display="none";return}
@@ -320,6 +482,28 @@ $("#search").onchange=e=>{search=e.target.value;load()};
 document.querySelector("thead").onclick=e=>{const k=e.target.dataset.k;if(!k)return;SORT=[k,SORT[0]===k?-SORT[1]:1];render()};
 $("#rows").onclick=e=>{const t=e.target;if(t.classList.contains("tog")){e.preventDefault();const i=+t.dataset.id;OPEN.has(i)?OPEN.delete(i):OPEN.add(i);render()}
  else if(t.dataset.a){const v=t.dataset.a==="docs_ok"?{value:t.textContent==="Docs OK"}:{};act(t.dataset.a,[+t.dataset.id],v)}};
-loadSearches().then(load);
+document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>show(b.dataset.v));
+function show(v){for(const id of ["jobsView","scanView","setupView"])$("#"+id).style.display=id===v?"block":"none";
+ document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.v===v));if(v==="setupView")loadSetup();if(v==="jobsView"){loadSearches().then(load)}}
+async function loadSetup(){const s=await api("/api/status");
+ const c=(ok,t,h)=>`<div><span class="${ok?"ok":"no"}">${ok?"✔":"✘"}</span> ${t}${ok?"":' <span class="sm">- '+h+"</span>"}</div>`;
+ $("#checks").innerHTML=c(s.profile_found,"Profile file"+(s.profile_name?" ("+esc(s.profile_name)+")":""),"upload or paste it below and press Save")+
+  c(s.keys.GEMINI_API_KEY,"Gemini key (AI scoring + CV tailoring)","add it below")+c(s.keys.REED_API_KEY,"Reed key (optional)","add it below or skip")+
+  c(s.board_index,"Company-board index","go to Scan and press Refresh company-board index")+`<div class="sm">Files live in: ${esc(s.workspace)}</div>`;
+ $("#keys").innerHTML=["GEMINI_API_KEY","REED_API_KEY","ADZUNA_APP_ID","ADZUNA_APP_KEY"].map(k=>`<div class="row"><label>${k}</label><input type="password" id="k_${k}" size="44" autocomplete="off" placeholder="${s.keys[k]?"already set":"not set"}"></div>`).join("");
+ const p=await api("/api/profile");$("#ptext").value=p.text}
+$("#pfile").onchange=async e=>{const f=e.target.files[0];if(f)$("#ptext").value=await f.text()};
+$("#bPSave").onclick=async()=>{try{const r=await api("/api/profile",{text:$("#ptext").value});$("#pmsg").textContent="Saved to "+r.saved;loadSetup()}catch(e){$("#pmsg").textContent="Not saved: "+e.message}};
+$("#bKeys").onclick=async()=>{const b={};for(const k of ["GEMINI_API_KEY","REED_API_KEY","ADZUNA_APP_ID","ADZUNA_APP_KEY"])b[k]=$("#k_"+k).value;
+ try{const r=await api("/api/keys",b);$("#kmsg").textContent=r.saved.length?"Saved: "+r.saved.join(", "):"Nothing typed.";loadSetup()}catch(e){$("#kmsg").textContent=e.message}};
+async function startRun(b){try{await api("/api/run",b);pollJob()}catch(e){$("#log").textContent=e.message}}
+$("#bScan").onclick=()=>startRun({kind:"scan",query:$("#sq").value,level:$("#sl").value,quick:$("#sqk").checked});
+$("#bBoards").onclick=()=>startRun({kind:"boards"});
+async function pollJob(){const j=await api("/api/job_status");const l=$("#log");l.textContent=j.log||"Nothing running.";l.scrollTop=l.scrollHeight;
+ $("#job_badge").textContent=j.running?"⏳ "+j.kind+" running…":(j.kind?(j.rc===0?"✔ "+j.kind+" finished":"✘ "+j.kind+" ended with errors"):"");
+ if(j.running)setTimeout(pollJob,1500);else if(j.kind==="scan"&&j.rc===0){$("#job_badge").textContent="✔ scan finished - open 1. Jobs"}}
+$("#bXs").onclick=()=>location="/api/excel?kind=scanned&search="+encodeURIComponent(search);
+$("#bXa").onclick=()=>location="/api/excel?kind=approved&search="+encodeURIComponent(search);
+loadSearches().then(load);pollJob();
 </script></body></html>
 """
