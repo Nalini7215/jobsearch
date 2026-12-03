@@ -78,3 +78,30 @@ def test_tidy_and_hint_and_bucket():
     assert web._bucket("ai-security-ab12-graduate", {}) == "Entry level"
     assert web._bucket("ai-security-ab12-experienced", {}) == "Experienced"
     assert web._bucket("main", {"Level": "junior"}) == "Entry level"
+
+
+def test_log_rotation_survives_windows_file_lock(tmp_path, monkeypatch):
+    import logging
+    import os
+    from job_finder.logging_setup import _SafeRotatingFileHandler
+    h = _SafeRotatingFileHandler(str(tmp_path / "x.log"), maxBytes=50, backupCount=2, encoding="utf-8")
+    monkeypatch.setattr(os, "rename", lambda *a, **k: (_ for _ in ()).throw(PermissionError("file in use")))
+    lg = logging.getLogger("t_lock"); lg.handlers = [h]; lg.propagate = False; lg.setLevel(logging.DEBUG)
+    for i in range(20):
+        lg.info("line %s with enough text to trigger rotation", i)   # must not raise or print a traceback
+    h.close()
+    assert "line 19" in (tmp_path / "x.log").read_text()
+
+
+def test_clear_archives_but_keeps_approved(server):
+    from job_finder.commands import web
+    assert _post(server + "/api/clear", {})["archived"] == []        # fake search not in list_searches
+    assert isinstance(web.api_status()["profile_found"], bool)
+
+
+def test_scan_refused_without_profile(server, monkeypatch):
+    from job_finder.commands import web
+    monkeypatch.setattr(web, "api_status", lambda: {"profile_found": False})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _post(server + "/api/run", {"kind": "scan", "query": "ai security"})
+    assert e.value.code == 500

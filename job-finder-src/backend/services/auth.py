@@ -1,3 +1,4 @@
+import logging
 import os
 import uuid
 import json
@@ -80,7 +81,7 @@ _lookup_state = threading.local()
 def supabase_request(path: str, method: str = "GET", data: Optional[Dict[str, Any]] = None) -> list:
     url_base, key = get_supabase_client()
     if not url_base or not key:
-        print("WARNING: Supabase URL or Key not set in environment.")
+        logging.getLogger(__name__).debug("Supabase not configured (local mode): skipping %s", path)
         return []
     
     url = f"{url_base}/rest/v1/{path}"

@@ -187,6 +187,36 @@ def _profile_path():
     return get_profile_config_path()
 
 
+def _count_jobs():
+    try:
+        from backend.services import searches
+        from backend.services.excel_tracker import ExcelTracker
+        return sum(len(ExcelTracker(s.scanned).rows()) for s in searches.list_searches() if s.exists)
+    except Exception:
+        return 0
+
+
+def api_clear():
+    """Archive the scanned sheets (rename, never delete) so the next scan starts clean, e.g. after fixing the profile.
+    A search that already has approved jobs is left alone."""
+    import time
+    from backend.services import searches
+    from backend.services.excel_tracker import ExcelTracker
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    archived, kept = [], []
+    for s in searches.list_searches():
+        if not s.exists:
+            continue
+        if any(str(r.get("Status")) in ("Approved", "Applied", "Interview", "Offer") for r in ExcelTracker(s.approved).rows()):
+            kept.append(s.name)
+            continue
+        for path in (s.scanned, s.approved):
+            if os.path.isfile(path):
+                os.replace(path, f"{path}.old-{stamp}")
+        archived.append(s.name)
+    return {"archived": archived, "kept": kept}
+
+
 def api_status():
     from backend.services import searches
     path = _profile_path()
@@ -206,12 +236,14 @@ def api_status():
         "board_index": os.path.isfile(idx),
         "searches": [s.name for s in searches.list_searches() if s.exists],
         "workspace": _workspace(),
+        "job_count": _count_jobs(),
     }
 
 
 def api_profile_get():
     path = _profile_path()
-    return {"path": path, "text": open(path, encoding="utf-8").read() if os.path.isfile(path) else ""}
+    real = api_status()["profile_found"]
+    return {"path": path, "real": real, "text": open(path, encoding="utf-8").read() if real and os.path.isfile(path) else ""}
 
 
 def api_profile_save(body):
@@ -248,7 +280,8 @@ def _tidy(log):
     global _NOISE
     if _NOISE is None:
         _NOISE = re.compile(r"Exception ignored (?:while|in)[^\n]*\n(?:[ \t]+[^\n]*\n|Traceback[^\n]*\n)*?(?:ValueError|ResourceWarning|OSError)[^\n]*\n?", re.M)
-    return _NOISE.sub("", log)
+    log = _NOISE.sub("", log)
+    return re.sub(r"--- Logging error ---\n.*?Arguments: \(\)\n?", "", log, flags=re.S)
 
 
 def _hint(log):
@@ -272,6 +305,9 @@ def api_run(body):
         if _JOB["running"]:
             raise ValueError("Something is already running. Wait for it to finish.")
         if kind == "scan":
+            if not api_status()["profile_found"]:
+                raise ValueError("Your profile is not saved yet. Open 3. Setup, upload candidate_profile.json and press Save profile first. "
+                                 "(Otherwise jobs would be scored against the sample 'Jane Doe' profile.)")
             words = shlex.split(str(body.get("query") or "").strip())
             if not words:
                 raise ValueError("Type what to look for, e.g. ai security engineer")
@@ -419,6 +455,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, api_profile_save(body))
             if action == "keys":
                 return self._send(200, api_keys_save(body))
+            if action == "clear":
+                return self._send(200, api_clear())
             if action == "run":
                 return self._send(200, api_run(body))
             return self._send(200, api_action(action, body))
@@ -458,6 +496,7 @@ a{color:var(--ac);text-decoration:none}a:hover{text-decoration:underline}.sm{fon
 .tab.on{background:var(--ac);color:#fff;border-color:var(--ac)}.row{display:flex;gap:8px;align-items:center;margin:4px 0}.row label{width:150px}h3{margin:18px 0 4px}
 .ok{color:var(--ok)}.no{color:var(--bad)}
 </style></head><body>
+<div id="warn" style="display:none;background:#ffebe9;color:#82071e;padding:8px 16px;border-bottom:1px solid #ff8182"></div>
 <nav><h1>Job board</h1><button class="tab on" data-v="jobsView">1. Jobs</button><button class="tab" data-v="scanView">2. Scan for jobs</button><button class="tab" data-v="setupView">3. Setup (profile &amp; keys)</button><span class="sm" id="job_badge"></span></nav>
 <section id="setupView" style="display:none;padding:16px;max-width:980px">
 <h2>Setup</h2><div id="checks" class="sm" style="line-height:1.9"></div>
@@ -474,6 +513,7 @@ saves them to the sheet. Nothing is applied. When it finishes, go to <b>1. Jobs<
 <input id="sq" placeholder="e.g. ai security engineer" size="38"> <select id="sl"><option value="all">any level</option><option>graduate</option><option>experienced</option><option>intern</option></select>
 <label class="sm"><input type="checkbox" id="sqk"> quick (no AI scoring)</label> <button class="p" id="bScan">Scan</button>
 <button id="bBoards">Refresh company-board index (weekly)</button>
+<button id="bClear" title="Moves the old sheets aside (nothing is deleted)">Clear old results</button>
 <pre id="log" style="background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;max-height:420px;overflow:auto;margin-top:12px;white-space:pre-wrap">Nothing running.</pre></section>
 <div id="jobsView"><header>
 <select id="search"></select>
@@ -535,7 +575,7 @@ async function act(a,list,extra){if(!list.length){msg("Tick at least one job fir
   const k=(r.approved||[]).length;const n=a==="approve"?(k?`Approved ${k}; CV packs are being built.`:"Nothing new approved.")+((r.skipped||[]).length?" Skipped: "+r.skipped.map(s=>s.reason).join("; "):""):`${a} done.`;
   msg(n+((r.refused||[]).length?" Refused: "+r.refused.join(", "):""));await load()}catch(e){msg(e.message,1)}}
 $("#bApprove").onclick=()=>act("approve",ids());$("#bWith").onclick=()=>act("withdraw",ids());$("#bSkip").onclick=()=>act("skip",ids());
-$("#bRef").onclick=load;$("#bGaps").onclick=async()=>{const g=$("#gaps");if(g.style.display==="block"){g.style.display="none";return}
+$("#bRef").onclick=async()=>{msg("Refreshing…");await load();msg("Refreshed at "+new Date().toLocaleTimeString()+" - "+JOBS.length+" job(s) in the list.")};$("#bGaps").onclick=async()=>{const g=$("#gaps");if(g.style.display==="block"){g.style.display="none";return}
  g.textContent="Working…";g.style.display="block";try{g.textContent=(await api("/api/gaps?search="+encodeURIComponent(search))).markdown}catch(e){g.textContent=e.message}};
 $("#all").onchange=e=>document.querySelectorAll(".sel").forEach(c=>c.checked=e.target.checked);
 for(const s of ["#q","#st","#min","#lv"])$(s).oninput=render;
@@ -546,25 +586,29 @@ $("#rows").onclick=e=>{const t=e.target;if(t.classList.contains("tog")){e.preven
 document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>show(b.dataset.v));
 function show(v){for(const id of ["jobsView","scanView","setupView"])$("#"+id).style.display=id===v?"block":"none";
  document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.v===v));if(v==="setupView")loadSetup();if(v==="jobsView"){loadSearches().then(load)}}
-async function loadSetup(){const s=await api("/api/status");
+async function checkProfile(){try{const s=await api("/api/status");const w=$("#warn");
+ w.style.display=s.profile_found?"none":"block";w.innerHTML='Your own profile is not saved yet, so jobs would be scored against a sample "Jane Doe" profile. Open <b>3. Setup</b>, upload <b>candidate_profile.json</b> and press <b>Save profile</b>.';return s}catch(e){}}
+async function loadSetup(){const s=await checkProfile();
  const c=(ok,t,h)=>`<div><span class="${ok?"ok":"no"}">${ok?"✔":"✘"}</span> ${t}${ok?"":' <span class="sm">- '+h+"</span>"}</div>`;
  $("#checks").innerHTML=c(s.profile_found,"Profile file"+(s.profile_name?" ("+esc(s.profile_name)+")":""),"upload or paste it below and press Save")+
   c(s.keys.GEMINI_API_KEY,"Gemini key (AI scoring + CV tailoring)","add it below")+c(s.keys.REED_API_KEY,"Reed key (optional)","add it below or skip")+
   c(s.board_index,"Company-board index","go to Scan and press Refresh company-board index")+`<div class="sm">Files live in: ${esc(s.workspace)}</div>`;
  $("#keys").innerHTML=["GEMINI_API_KEY","REED_API_KEY","ADZUNA_APP_ID","ADZUNA_APP_KEY"].map(k=>`<div class="row"><label>${k}</label><input type="password" id="k_${k}" size="44" autocomplete="off" placeholder="${s.keys[k]?"already set":"not set"}"></div>`).join("");
- const p=await api("/api/profile");$("#ptext").value=p.text}
+ const p=await api("/api/profile");$("#ptext").value=p.text;$("#ptext").placeholder="No profile saved yet - choose your candidate_profile.json above, then press Save profile"}
 $("#pfile").onchange=async e=>{const f=e.target.files[0];if(f)$("#ptext").value=await f.text()};
-$("#bPSave").onclick=async()=>{try{const r=await api("/api/profile",{text:$("#ptext").value});$("#pmsg").textContent="Saved to "+r.saved;loadSetup()}catch(e){$("#pmsg").textContent="Not saved: "+e.message}};
+$("#bPSave").onclick=async()=>{try{const r=await api("/api/profile",{text:$("#ptext").value});const n=(await api("/api/status")).job_count;$("#pmsg").textContent="Saved to "+r.saved+(n?`. You already have ${n} scanned job(s) scored with the old profile: go to 2. Scan and press "Clear old results", then scan again.`:". Now go to 2. Scan.");loadSetup()}catch(e){$("#pmsg").textContent="Not saved: "+e.message}};
 $("#bKeys").onclick=async()=>{const b={};for(const k of ["GEMINI_API_KEY","REED_API_KEY","ADZUNA_APP_ID","ADZUNA_APP_KEY"])b[k]=$("#k_"+k).value;
  try{const r=await api("/api/keys",b);$("#kmsg").textContent=r.saved.length?"Saved: "+r.saved.join(", "):"Nothing typed.";loadSetup()}catch(e){$("#kmsg").textContent=e.message}};
 async function startRun(b){try{await api("/api/run",b);pollJob()}catch(e){$("#log").textContent=e.message}}
 $("#bScan").onclick=()=>startRun({kind:"scan",query:$("#sq").value,level:$("#sl").value,quick:$("#sqk").checked});
+$("#bClear").onclick=async()=>{if(!confirm("Move the current job sheets aside and start clean? (Searches that have approved jobs are kept. Nothing is deleted.)"))return;
+ try{const r=await api("/api/clear",{});$("#log").textContent="Archived: "+(r.archived.join(", ")||"nothing")+(r.kept.length?"\nKept (they have approved jobs): "+r.kept.join(", "):"")}catch(e){$("#log").textContent=e.message}};
 $("#bBoards").onclick=()=>startRun({kind:"boards"});
 async function pollJob(){const j=await api("/api/job_status");const l=$("#log");l.textContent=(j.log||"Nothing running.")+(j.hint?"\n\n>>> "+j.hint:"");l.scrollTop=l.scrollHeight;
  $("#job_badge").textContent=j.running?"⏳ "+j.kind+" running…":(j.kind?(j.rc===0?"✔ "+j.kind+" finished":"✘ "+j.kind+" ended with errors"):"");
  if(j.running)setTimeout(pollJob,1500);else if(j.kind==="scan"&&j.rc===0){$("#job_badge").textContent="✔ scan finished - open 1. Jobs"}}
 $("#bXs").onclick=()=>search==="__all__"?msg("Pick one search in the first dropdown to download its Excel.",1):location="/api/excel?kind=scanned&search="+encodeURIComponent(search);
 $("#bXa").onclick=()=>search==="__all__"?msg("Pick one search in the first dropdown to download its Excel.",1):location="/api/excel?kind=approved&search="+encodeURIComponent(search);
-loadSearches().then(load);pollJob();
+loadSearches().then(load);pollJob();checkProfile();
 </script></body></html>
 """
