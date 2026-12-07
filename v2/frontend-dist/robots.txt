@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Allow: /docs
+Allow: /platform
+Allow: /contact
+Disallow: /api/
+
+Sitemap: https://www.job-finder.space/sitemap.xml

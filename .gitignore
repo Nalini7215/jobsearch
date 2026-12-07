@@ -11,6 +11,8 @@
 !/jf
 !/setup.sh
 !/start.bat
+!/start-v2.bat
+!/v2/
 !/.env.example
 !/candidate_profile.example.json
 !/job-finder-src/
@@ -46,3 +48,8 @@ venv/
 .env.*
 !.env.example
 .DS_Store
+
+# v2: only our prebuilt frontend is tracked; the upstream clone and its venv/data stay local
+v2/job-finder/
+v2/.venv/
+v2/data/

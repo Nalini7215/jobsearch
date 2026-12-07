@@ -58,6 +58,12 @@ job-finder scan ai security engineer
 job-finder web
 ```
 
+## Upstream v2.0.0 dashboard (optional, second app)
+
+Double-click `start-v2.bat`. It downloads the upstream project (AkhilBaja3005/job-finder, pinned to v2.0.0 / commit 04d4f46)
+into `v2\job-finder`, installs it into `v2\.venv`, and opens http://127.0.0.1:8010 in guest mode (no login).
+It keeps its own data in `v2\data` and does not touch the job board above. Auto-submit stays off unless you enable it.
+
 ## 1. Requirements
 
 | | |
